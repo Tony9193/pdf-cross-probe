@@ -850,6 +850,35 @@ test('external open commits once across slow read races, host close, and cancell
     await modal1.getByRole('button', { name: '工作区 1 放入 B' }).click()
     await ws1.locator('[data-slot="1"] .pane-status').filter({ hasText: /文字索引完成/ }).waitFor({ timeout: 30000 })
     assert.equal(await ws1.locator('[data-slot="1"] .pane-header strong').textContent(), 'after-cancel.pdf')
+
+    // 4. Toolbox icon opens an independent sandboxed tool window without polluting PDF workspaces or allowing invalid tool IDs.
+    const rejectedTool = await ws1.evaluate(async () => {
+      try { await window.pdfCrossProbeDesktop.openToolWindow('evil_tool'); return false }
+      catch { return true }
+    })
+    assert.equal(rejectedTool, true)
+
+    const toolWinPromise = app.waitForEvent('window')
+    await ws1.getByRole('button', { name: '工程小工具', exact: true }).click()
+    await ws1.getByRole('dialog', { name: '选择工程小工具' }).getByRole('button', { name: /BOM 位号 \/ 用量体检工具/ }).click()
+    const toolWin = await toolWinPromise
+    await toolWin.getByRole('heading', { name: 'BOM 位号 / 用量体检工具', exact: true }).waitFor({ timeout: 30000 })
+    assert.equal(await toolWin.evaluate(() => typeof require === 'undefined' && typeof process === 'undefined'), true)
+
+    // External PDF launch selector must NOT list the tool window as a PDF workspace.
+    assert.equal(spawnSync(runningExecutable, [...args, baseA], { env, timeout: 30000, windowsHide: true }).status, 0)
+    await modal1.waitFor({ timeout: 15000 })
+    assert.equal(await modal1.getByRole('button', { name: /工作区 2/ }).count(), 0)
+    await modal1.getByRole('button', { name: '取消本次打开' }).click()
+    await ws1.waitForFunction(() => !document.querySelector('[aria-label="选择打开位置"]'))
+
+    // Cross-probe RefDes from tool window highlights U200 in ws1.
+    const sampleBomPath = path.join(temporary, 'check-u200.csv')
+    writeFileSync(sampleBomPath, '\uFEFF序号,料号,中文名称,用量,位号\n1,PN-U200,主控芯片,2,U200\n', 'utf8')
+    await toolWin.locator('input[type="file"]').setInputFiles(sampleBomPath)
+    await toolWin.getByRole('button', { name: /推送问题位号至图纸/ }).click()
+    await ws1.waitForFunction(() => document.querySelector('[data-position="0:U200"]')?.textContent === '1 / 1')
+    await toolWin.close()
   } finally {
     await app?.close()
     rmSync(temporary, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 })

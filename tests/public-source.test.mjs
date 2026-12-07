@@ -7,7 +7,7 @@ test('public source selection excludes generated and potentially sensitive files
   assert.ok(files.includes('src/App.tsx'))
   assert.ok(files.includes('tests/viewer.test.mjs'))
   assert.ok(files.every(name => !/^(?:release|artifacts|dist|node_modules|exports)\//.test(name)))
-  assert.ok(files.every(name => !/\.(?:pdf|png|jpg|zip|pem|pfx|key|log|map)$/i.test(name)))
+  assert.ok(files.every(name => (name.startsWith('docs/screenshots/') && name.endsWith('.png')) || !/\.(?:pdf|png|jpg|zip|pem|pfx|key|log|map)$/i.test(name)))
   assert.equal(files.some(name => name.startsWith('public/pdf-assets/')), false)
 })
 

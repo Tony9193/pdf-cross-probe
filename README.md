@@ -1,12 +1,82 @@
-# PDF Cross Probe
+# PDF Cross Probe · PDF 联动查看器
 
-A local PDF.js viewer for linked schematic and reference-designator searches. PDFs are read locally, never uploaded, and never modified.
+[简体中文](#简体中文) | [English](#english)
+
+一款面向硬件研发与 PCBA 评审的**纯本机离线**双栏 PDF 图纸联动查看器，内置独立窗口**硬件工程小工具箱**。所有 PDF 图纸与 BOM 表格均仅在本机内存中读取解析，不上传、不修改原文件。
+
+A 100% **local, offline** dual-pane PDF.js viewer for hardware schematic & PCB reference-designator cross-probing, paired with an independent-window **Hardware & PCBA Engineering Toolbox**. PDFs and BOM files are read locally, never uploaded, and never modified.
+
+---
+
+## 界面预览 / Screenshots
+
+> 以下截图均由合成演示图纸与示例数据生成（不包含任何真实图纸或客户数据）。  
+> All screenshots below are rendered from synthetic demo fixtures (no real schematics or customer data).
+
+### 双栏原理图 / PCB 位号联动定位 · Dual-Pane Cross-Probing
+
+![Dual-Pane PDF Cross Probe](./docs/screenshots/cross-probe-main.png)
+
+### 右上角离线工程小工具入口 · Offline Engineering Toolbox Launcher
+
+![Engineering Toolbox Launcher](./docs/screenshots/toolbox-launcher.png)
+
+### BOM 跨格式比对 & 单表多 Sheet 体检 · BOM Comparison & Health Check
+
+| BOM 双文件跨格式比对（PLM × CAD + ECN 摘要） / BOM Diff | BOM 位号 / 用量 / 重复项 & 防呆体检 / BOM Check |
+| --- | --- |
+| ![BOM Compare Tool](./docs/screenshots/bom-compare.png) | ![BOM Check Tool](./docs/screenshots/bom-check.png) |
+
+### 分压电阻 & Buck / LDO 反馈配比计算器 · Resistor Divider & Buck IC Calculator
+
+![Resistor Divider & Buck Feedback Calculator](./docs/screenshots/buck-resistor-divider.png)
+
+---
+
+## 简体中文
+
+### 核心功能
+
+- **双栏 PDF 联动与位号交叉定位**：在 A / B 面板分别打开原理图与 PCB 位号图/丝印图；支持每行输入多个位号或网络名批量追加高亮，也支持直接点击图纸文字自动识别完整词并定位另一份图纸的首个命中（相邻拆字片段自动合并为完整高亮框）。
+- **临时讲解画笔**：点击顶部栏「画笔」可在 A / B 图纸上自由圈画，支持选色、细/中/粗线宽、「橡皮」点击或拖动整笔擦除与「撤销」；按 `Esc` 返回阅读不隐藏笔迹。笔迹按 PDF 页面坐标绘制，随缩放、旋转、翻页及拆合 B 窗口保留，不修改或导出原 PDF。
+- **独立双屏窗口与多工作区隔离**：点击「双屏窗口」可将 B 面板分离至独立桌面窗口拖到副屏；「新建窗口」或从资源管理器打开外部 PDF 时可创建或选择独立 A/B 工作区，支持一键注册 Windows 右键菜单（无需管理员权限），替换已有图纸前会显示原文件名确认。
+- **三种阅读模式与精细渲染**：支持单页按钮翻页、多页连续滚动（混合页面尺寸虚拟化与跨页选字复制）及滚轮边界翻页；`Ctrl + 滚轮` 围绕鼠标指针精确缩放（`10% ~ 3200%`），支持 `90°` 旋转（`R`）、A/B 面板互换、分隔条拖到底平滑收起，以及 Windows 剩余内存自适应栅格缓存预算。
+- **加密 PDF 支持**：支持标准 RC4、AES-128、AES-256 密码 PDF，密码仅存当前会话内存，不写入配置、URL 或日志。
+- **右上角「工程小工具」独立窗口工具箱**（纯本机离线、不占用 PDF 缓存、不干扰外部 PDF 工作区选择）：
+  - **BOM 双文件比对工具**：零依赖解析 `.xlsx / .xlsm / .csv / .tsv`（兼容 UTF-8 / GBK），支持内部 PLM 模板 × CAD 导出跨格式比对（行差异、位号归属、主料用量三维核对），支持导出差异 CSV、一键生成结构化 ECN 变更摘要，以及点击位号一键回跳原 PDF 窗口定位。
+  - **BOM 位号 / 用量体检工具**：支持单 Sheet 或整本多 Sheet 自动识表，核对 `用量 == 位号数`、跨行非替代料重复位号（自动豁免同位号组替代料）、跨主料组重复厂商料号，提供位号前缀与品类/封装（`01005 ~ 2512`）冲突防呆预警、导出问题 CSV 及位号回跳查图。
+  - **分压电阻 & Buck / LDO 反馈配比计算器**：支持**固定 R1 求 R2 / 固定 R2 求 R1**（单颗 E24/E96 标准阻值 + 双电阻串并联微调）、双电阻全局寻优、带并联微调位的正算模式；内置 TI / 矽力杰 / MPS / 钰泰 / 圣邦微 / 立锜等常见 Buck/LDO `Vfb` 基准库，并支持本机录入收藏自定义芯片。
+  - **PCB 走线宽度 / 过孔载流与压降速算器**：基于 IPC-2221 双向计算内外层线宽、安全电流、温升修正铜箔直流压降及并联过孔建议数。
+  - **贴片阻容丝印解码 & RC 滤波速算**：EIA-96 精密代码、3/4 位及小数点丝印双向互查、电容编码换算，以及一阶 RC 截止频率 `fc` 与延时计算。
+  - **I2C 上拉 / LED 限流 / LDO 热阻温升速算**：NXP UM10204 I2C 上拉阻值区间、50% 功率降额 LED 限流电阻封装选型与常用封装热阻结温 `Tj` 估算。
+
+### 快速运行（Windows 便携版）
+
+1. 前往 [Releases](https://github.com/Tony9193/pdf-cross-probe/releases/latest) 下载 `PDF-Cross-Probe-1.2.0-win-x64.zip` 并**完整解压整个文件夹**。
+2. 双击 `PDF Cross Probe.exe` 或 `Start.cmd` 即可运行（请勿只单独复制 EXE）。
+3. 无需安装 Python、Node.js、WebView2，也无需联网。本程序未包含 Windows 代码签名证书，如系统或安全策略提示，请按规范放行，切勿关闭安全软件。
+4. **升级提示**：`v1.1.3` 及以上版本可直接在「设置 → 检查更新」在线升级；`v1.1.2` 及更早版本请先手动下载解压一次。更新包签名（`update-manifest.json`）用于完整性校验，不等同于 Windows 代码签名。
+
+### 开发与构建
+
+```powershell
+npm.cmd install
+npm.cmd run dev -- --host 127.0.0.1   # 浏览器开发模式
+npm.cmd run desktop                   # 启动桌面版源码模式
+npm.cmd run package:win               # 构建 Windows x64 便携目录与 ZIP
+```
+
+---
+
+## English
+
+### Features & Highlights
 
 **画笔** in the top header bar enables temporary freehand ink on either drawing. Choose a color and width; use **橡皮** (click or drag across strokes) to remove a whole stroke, or **撤销** to undo. Esc returns to reading without hiding ink. Marks follow the page through zoom, rotation and the detached B window. They are not saved or exported. The update dialog formats release notes headings, lists, bold text, inline code, and clickable GitHub release links for this repository without rendering HTML or remote images.
 
 ## Run
 
-For Windows users, extract `release/1.1.6/PDF-Cross-Probe-1.1.6-win-x64.zip`, or copy the complete `release/1.1.6/win-unpacked` directory. Double-click `PDF Cross Probe.exe` or `Start.cmd`. The EXE needs its companion files; do not copy it alone. Python, Node.js, WebView2, a local server and an internet connection are not required for viewing. This build has no Windows code-signing certificate and may require approval under Windows or company security policy; do not disable security software. Chinese usage instructions are included in `README.txt`. Versioned output keeps an already-running older release untouched.
+For Windows users, extract `release/1.2.0/PDF-Cross-Probe-1.2.0-win-x64.zip`, or copy the complete `release/1.2.0/win-unpacked` directory. Double-click `PDF Cross Probe.exe` or `Start.cmd`. The EXE needs its companion files; do not copy it alone. Python, Node.js, WebView2, a local server and an internet connection are not required for viewing. This build has no Windows code-signing certificate and may require approval under Windows or company security policy; do not disable security software. Chinese usage instructions are included in `README.txt`. Versioned output keeps an already-running older release untouched.
 
 Development requires Node.js and npm:
 
@@ -33,6 +103,13 @@ The Windows desktop viewer automatically shares an optional raster-cache budget 
 - Drag the divider between the two document panes to resize them, or double-click it to return to an even split. Dragging the divider all the way to either edge smoothly collapses that pane and leaves a triangle tab on the edge; click or drag the triangle tab inward to expand the pane back to its previous split. The divider also supports arrow keys, Home and End; the horizontal and vertical layouts keep independent proportions.
 - Toggle the left search sidebar (`Ctrl+F` to focus search), swap A/B pane positions with one click, rotate a diagram in 90° steps (`R` shortcut or toolbar button), and use `F3` / `Shift+F3` to step through matches.
 - Open the Preferences dialog (`设置`) to switch themes (Light, Dark CAD, or System), adjust PADS spotlight mask opacity, set default highlight/tolerance/auto-fit/layout-memory preferences, and register or remove per-user Windows Explorer right-click menu & "Open with" associations without administrator privileges. External PDF launches always prompt for a new workspace or an existing workspace's A/B slot and ask for confirmation before replacing an existing drawing.
+- Click the **工程小工具** wrench icon in the top-right toolbar to open the offline Hardware & PCBA Toolbox selector and launch independent sandboxed tool windows without disturbing loaded PDFs or raster-cache budgets:
+  - **BOM 双文件比对工具**: Zero-dependency `.xlsx / .xlsm / .csv / .tsv` cross-format comparison (PLM template × CAD export) across row diffs, RefDes ownership, and primary quantities, with CSV export, structured ECN change summary generation, and one-click RefDes cross-probing back to the originating PDF workspace.
+  - **BOM 位号 / 用量体检工具**: Multi-sheet automatic BOM header detection, `Qty == RefDes count` verification, cross-row non-alternate duplicate RefDes detection, cross-group duplicate manufacturer part number detection, RefDes-prefix/category & package footprint sanity checks, CSV export, and one-click RefDes cross-probing.
+  - **分压电阻 & Buck / LDO 反馈配比计算器**: Supports locking `R1` to solve `R2` or locking `R2` to solve `R1` (single E24/E96 standard values plus two-resistor series/parallel fine-tune combinations), automatic dual-resistor E24/E96 search, forward voltage calculation with parallel fine-tune pads, a built-in common Buck/LDO `Vfb` reference library, and local custom IC preset persistence.
+  - **PCB 走线宽度 / 过孔载流与压降速算器**: Bidirectional IPC-2221 external/internal copper trace width & max current calculation, temperature-compensated DC voltage drop, and derated parallel via count sizing.
+  - **贴片阻容丝印解码 & RC 滤波速算**: EIA-96, 3/4-digit, and radix-point resistor/capacitor marking lookup alongside first-order RC cutoff frequency `fc` and threshold delay calculations.
+  - **I2C 上拉 / LED 限流 / LDO 热阻温升速算**: NXP UM10204 I2C pull-up range calculation, 50%-derated SMD LED resistor sizing, and LDO `Tj` junction temperature budget estimation.
 - Click a keyword to locate its first match in each document.
 - Previous/next arrows traverse all matches in the selected document, with a current/total counter and wraparound.
 - Consecutive clicks on the active word's current page cycle through that page's matches. Returning from another page or another active word starts with its first match.

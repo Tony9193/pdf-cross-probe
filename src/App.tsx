@@ -1,7 +1,7 @@
 import { Fragment, useEffect, useEffectEvent, useMemo, useRef, useState } from 'react'
 import { PasswordResponses } from 'pdfjs-dist'
 import type { PDFDocumentLoadingTask } from 'pdfjs-dist'
-import { ArrowLeftRight, ArrowUpCircle, Check, ChevronLeft, ChevronRight, Columns2, Download, Eraser, ExternalLink, Moon, Monitor, MonitorUp, PanelLeftClose, PanelLeftOpen, PanelsTopLeft, Pencil, Plus, RefreshCw, Rows2, Search, Settings, Spotlight, Square, Sun, Trash2, Undo2, X } from 'lucide-react'
+import { Activity, ArrowLeftRight, ArrowUpCircle, Calculator, Check, ChevronLeft, ChevronRight, ClipboardCheck, Columns2, Cpu, Download, Eraser, ExternalLink, FileDiff, Monitor, MonitorUp, Moon, PanelLeftClose, PanelLeftOpen, PanelsTopLeft, Pencil, Plus, RefreshCw, Rows2, Search, Settings, Spotlight, Square, Sun, Thermometer, Trash2, Undo2, Wrench, X } from 'lucide-react'
 import PdfPane from './PdfPane'
 import ReleaseNotes from './ReleaseNotes'
 import type { ReleasePageTarget } from './releaseNotesParser'
@@ -13,8 +13,19 @@ import type { DocumentSession, PageIndex } from './pdf'
 import { DocumentSearchIndex, nextMatchIndex, splitKeywords } from './search'
 import type { SearchResult } from './search'
 import type { ReadingMode, ViewSnapshot } from './reading'
+import { TOOL_DEFINITIONS } from './tools/registry.ts'
+import type { ToolId } from './tools/registry.ts'
 import packageInfo from '../package.json'
 import './App.css'
+
+const toolIcons: Record<ToolId, typeof Wrench> = {
+  bom_compare: FileDiff,
+  bom_check: ClipboardCheck,
+  resistor_divider: Calculator,
+  pcb_trace_via: Activity,
+  smd_rc_calc: Cpu,
+  peripheral_thermal: Thermometer,
+}
 
 const palette = ['#e33c41', '#14856d', '#1975d2', '#c27700', '#bc438f', '#5b64bc', '#008b9b', '#765629']
 const settingsStorageKey = 'pdf-cross-probe:settings:v1'
@@ -134,6 +145,8 @@ type DesktopBridge = {
   onExternalOpenRequest: (callback: (request: ExternalOpenRequest | null) => void) => () => void
   getShellStatus: () => Promise<{ supported: boolean; enabled: boolean; executablePath: string }>
   setShellIntegration: (enabled: boolean) => Promise<{ supported: boolean; enabled: boolean; executablePath: string }>
+  openToolWindow?: (toolId: string) => Promise<{ ok: boolean } | void>
+  focusSession?: (sessionId?: string) => Promise<{ ok: boolean }>
 }
 declare global {
   interface Window { pdfCrossProbeDesktop?: DesktopBridge }
@@ -188,6 +201,9 @@ function App() {
   settingsRef.current = settings
   const [systemDark, setSystemDark] = useState(() => window.matchMedia('(prefers-color-scheme: dark)').matches)
   const [settingsOpen, setSettingsOpen] = useState(false)
+  const [toolboxOpen, setToolboxOpen] = useState(false)
+  const toolboxMenuRef = useRef<HTMLDivElement>(null)
+  const sessionIdRef = useRef('')
   const [updateOpen, setUpdateOpen] = useState(false)
   const [updateStatus, setUpdateStatus] = useState<UpdateStatus>({ phase: 'idle', currentVersion: packageInfo.version })
   const [shellStatus, setShellStatus] = useState<{ supported: boolean; enabled: boolean; executablePath: string } | null>(null)
@@ -295,8 +311,31 @@ function App() {
     const darkQuery = window.matchMedia('(prefers-color-scheme: dark)')
     const updateDark = () => setSystemDark(darkQuery.matches)
     darkQuery.addEventListener('change', updateDark)
-    return () => { query.removeEventListener('change', update); darkQuery.removeEventListener('change', updateDark) }
+    const onStorage = (event: StorageEvent) => {
+      if (event.key === settingsStorageKey) {
+        const next = loadSettings()
+        stateRef.current = { ...stateRef.current, settings: next }
+        setSettings(next)
+      }
+    }
+    window.addEventListener('storage', onStorage)
+    return () => {
+      query.removeEventListener('change', update)
+      darkQuery.removeEventListener('change', updateDark)
+      window.removeEventListener('storage', onStorage)
+    }
   }, [])
+
+  useEffect(() => {
+    if (!toolboxOpen) return
+    const onPointerDown = (event: PointerEvent) => {
+      if (toolboxMenuRef.current && !toolboxMenuRef.current.contains(event.target as Node)) {
+        setToolboxOpen(false)
+      }
+    }
+    window.addEventListener('pointerdown', onPointerDown)
+    return () => window.removeEventListener('pointerdown', onPointerDown)
+  }, [toolboxOpen])
 
   function searchResult(session: DocumentSession | RemoteDocument, term: Term, slot: number): SearchResult {
     const result = session.search.search(term.value, stateRef.current.tolerant[slot])
@@ -671,6 +710,22 @@ function App() {
     window.open(url.href, '_blank')
   }
 
+  function launchToolWindow(toolId: ToolId) {
+    setToolboxOpen(false)
+    if (window.pdfCrossProbeDesktop?.openToolWindow) {
+      void window.pdfCrossProbeDesktop.openToolWindow(toolId).catch(error => {
+        setConnectionError(error instanceof Error ? error.message : String(error))
+      })
+      return
+    }
+    const url = new URL(location.href)
+    url.search = ''
+    url.searchParams.set('tool', toolId)
+    if (sessionIdRef.current) url.searchParams.set('targetSession', sessionIdRef.current)
+    const opened = window.open(url.toString(), '_blank')
+    if (!opened) setConnectionError('工具窗口未打开，请允许弹出窗口后重试')
+  }
+
   async function loadBytesToSlot(slot: 0 | 1, name: string, bytes: Uint8Array, id: string = crypto.randomUUID()) {
     readRequests.current[slot] = id
     if (slot === 1) channel.current?.postMessage({ type: 'file', file: { id, name, bytes } })
@@ -872,8 +927,16 @@ function App() {
     }
   }
 
+  const handleProbeTerms = useEffectEvent((rawTerms: string[]) => {
+    const cleaned = splitKeywords(rawTerms.join('\n'))
+    if (!cleaned.length) return
+    setSidebarCollapsed(false)
+    addTerms(cleaned)
+  })
+
   useEffect(() => {
     const id = new URLSearchParams(location.search).get('session') ?? crypto.randomUUID()
+    sessionIdRef.current = id
     const url = new URL(location.href); url.searchParams.set('session', id); history.replaceState(null, '', url)
     const communication = new BroadcastChannel(`pdf-probe:${id}`); channel.current = communication
     communication.onmessage = event => {
@@ -913,6 +976,8 @@ function App() {
       else if (message.type === 'focus') {
         if (message.targets) applyFocus(message.targets)
         else locate(message.termId, message.page, message.slot)
+      } else if (message.type === 'probe-terms' && !detached && Array.isArray(message.terms)) {
+        handleProbeTerms(message.terms.filter((item: unknown): item is string => typeof item === 'string'))
       }
     }
     if (detached) communication.postMessage({ type: 'ready' })
@@ -977,6 +1042,7 @@ function App() {
         return
       }
       if (event.key === 'Escape') {
+        if (toolboxOpen) { event.preventDefault(); setToolboxOpen(false); return }
         if (updateOpen) { event.preventDefault(); setUpdateOpen(false); return }
         if (settingsOpen) { event.preventDefault(); setSettingsOpen(false); return }
         if (externalConfirmRef.current) { event.preventDefault(); setExternalConfirm(null); return }
@@ -999,7 +1065,7 @@ function App() {
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [settingsOpen, externalRequest?.requestId, externalConfirm, updateOpen, externalSubmitting, separated, collapsedPane])
+  }, [toolboxOpen, settingsOpen, externalRequest?.requestId, externalConfirm, updateOpen, externalSubmitting, separated, collapsedPane])
 
   useEffect(() => {
     for (const slot of [0, 1]) {
@@ -1260,7 +1326,44 @@ function App() {
         {!detached && !separated && !narrow && <div className="segmented"><button title="左右分屏" aria-pressed={!vertical} onClick={() => { changeCollapsed(null); setVertical(false); persistSplits(splitSizes, false) }}><Columns2 size={17} /></button><button title="上下分屏" aria-pressed={vertical} onClick={() => { changeCollapsed(null); setVertical(true); persistSplits(splitSizes, true) }}><Rows2 size={17} /></button></div>}
         <div className="segmented"><button title="色块描边" aria-pressed={!dim} onClick={() => { setDim(false); broadcast({ ...stateRef.current, dim: false }) }}><Square size={17} /></button><button title="PADS 高亮模式" aria-pressed={dim} onClick={() => { setDim(true); broadcast({ ...stateRef.current, dim: true }) }}><Spotlight size={17} /></button></div>
         {!detached && <button className="command" onClick={separated ? restore : separate}><MonitorUp size={16} />{separated ? '恢复双栏' : '双屏窗口'}</button>}
-        <button className="command icon-command" title="偏好设置" aria-label="偏好设置" aria-expanded={settingsOpen} onClick={() => setSettingsOpen(true)}><Settings size={16} /><span>设置</span></button>
+        <div className="toolbox-menu-anchor" ref={toolboxMenuRef}>
+          <button type="button" className="icon-button toolbox-trigger" title="工程小工具" aria-label="工程小工具"
+            aria-haspopup="dialog" aria-expanded={toolboxOpen} aria-pressed={toolboxOpen}
+            onClick={() => setToolboxOpen(value => !value)}>
+            <Wrench size={16} />
+          </button>
+          {toolboxOpen && <div className="toolbox-popover" role="dialog" aria-label="选择工程小工具">
+            <div className="toolbox-popover-header">
+              <strong>工程小工具</strong>
+              <span>点击新开独立窗口 · 纯本机运行</span>
+            </div>
+            <div className="toolbox-popover-body">
+              {(['bom', 'calc'] as const).map(category => {
+                const items = TOOL_DEFINITIONS.filter(item => item.category === category)
+                if (!items.length) return null
+                return <div className="toolbox-group" key={category}>
+                  <div className="toolbox-group-label">{items[0].categoryLabel}</div>
+                  <div className="toolbox-group-list">
+                    {items.map(def => {
+                      const Icon = toolIcons[def.id]
+                      return <button key={def.id} type="button" className="toolbox-item" onClick={() => launchToolWindow(def.id)}>
+                        <span className="toolbox-item-icon" aria-hidden="true"><Icon size={16} /></span>
+                        <span className="toolbox-item-text">
+                          <span className="toolbox-item-title-row">
+                            <strong>{def.title}</strong>
+                            <ExternalLink size={13} className="toolbox-item-ext" />
+                          </span>
+                          <span className="toolbox-item-sub">{def.subtitle}</span>
+                        </span>
+                      </button>
+                    })}
+                  </div>
+                </div>
+              })}
+            </div>
+          </div>}
+        </div>
+        <button className="command icon-command" title="偏好设置" aria-label="偏好设置" aria-expanded={settingsOpen} onClick={() => { setToolboxOpen(false); setSettingsOpen(true) }}><Settings size={16} /><span>设置</span></button>
         {['available', 'downloading', 'verifying', 'ready'].includes(updateStatus.phase) && <button className="command update-badge" onClick={() => setUpdateOpen(true)}><ArrowUpCircle size={16} />更新 v{updateStatus.version}</button>}
         <span className="local-badge">仅本机</span>
       </div>

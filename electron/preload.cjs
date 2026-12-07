@@ -32,4 +32,6 @@ contextBridge.exposeInMainWorld('pdfCrossProbeDesktop', {
   },
   getShellStatus: () => ipcRenderer.invoke('desktop:get-shell-status'),
   setShellIntegration: enabled => ipcRenderer.invoke('desktop:set-shell-integration', Boolean(enabled)),
+  openToolWindow: toolId => ipcRenderer.invoke('desktop:open-tool-window', toolId),
+  focusSession: sessionId => ipcRenderer.invoke('desktop:focus-session', sessionId),
 })

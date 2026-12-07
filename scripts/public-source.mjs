@@ -10,6 +10,14 @@ const rootFiles = ['.gitignore', '.oxlintrc.json', 'index.html', 'package.json',
 const sourceDirectories = ['src', 'electron', 'tests', 'scripts', 'portable']
 const textExtensions = new Set(['.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs', '.css', '.json', '.cmd', '.ps1', '.md', '.txt', '.html'])
 
+const docScreenshots = [
+  'docs/screenshots/cross-probe-main.png',
+  'docs/screenshots/toolbox-launcher.png',
+  'docs/screenshots/bom-compare.png',
+  'docs/screenshots/bom-check.png',
+  'docs/screenshots/buck-resistor-divider.png',
+]
+
 export function publicSourceFiles(root = projectRoot) {
   const files = rootFiles.filter(name => existsSync(path.join(root, name)))
   for (const directory of sourceDirectories) {
@@ -27,7 +35,9 @@ export function publicSourceFiles(root = projectRoot) {
       walk(directory)
     }
   }
-  for (const name of ['public/favicon.svg', 'public/icons.svg']) if (existsSync(path.join(root, name))) files.push(name)
+  for (const name of ['public/favicon.svg', 'public/icons.svg', ...docScreenshots]) {
+    if (existsSync(path.join(root, name))) files.push(name)
+  }
   for (const name of files) assert.ok(lstatSync(path.join(root, name)).isFile(), `Not a regular source file: ${name}`)
   return files.sort()
 }
@@ -51,6 +61,7 @@ export function auditText(text, privateTerms = []) {
 export function auditPublicSource(root = projectRoot, files = publicSourceFiles(root), privateTerms = []) {
   const findings = []
   for (const name of files) {
+    if (name.startsWith('docs/screenshots/') && name.endsWith('.png')) continue
     const text = readFileSync(path.join(root, name), 'utf8')
     for (const category of auditText(`${name}\n${text}`, privateTerms)) {
       findings.push({ file: name, category })

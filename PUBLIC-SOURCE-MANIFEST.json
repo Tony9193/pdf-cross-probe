@@ -1,5 +1,5 @@
 {
-  "version": "1.1.6",
+  "version": "1.2.0",
   "files": [
     {
       "file": ".gitignore",
@@ -15,7 +15,27 @@
     },
     {
       "file": "README.md",
-      "sha256": "23e8112ac36fc571c5e71229d7b7be259b463d684cd7fec6762c52dec6e3c04b"
+      "sha256": "0f51199e89fe6e6cc19809bca3aa029b30bccdc2748c93698fbf355c8b40c116"
+    },
+    {
+      "file": "docs/screenshots/bom-check.png",
+      "sha256": "c7212545ac1e2564f56e4f91e7ab03c1d6cc45920e2c1fe029a30b06e4799522"
+    },
+    {
+      "file": "docs/screenshots/bom-compare.png",
+      "sha256": "207a3dbd88af270025b9d3697c23a56c8d209c0343978e3181e1a50bc75c987b"
+    },
+    {
+      "file": "docs/screenshots/buck-resistor-divider.png",
+      "sha256": "5b2a6c0087b5844d0e4348a48ad7419c155c451c8eb5a33e45bb0c53090bacdc"
+    },
+    {
+      "file": "docs/screenshots/cross-probe-main.png",
+      "sha256": "609e626ec55425ebf7a2c9e430229821ac39fc3a0fd4ec636fedc88401c0ed53"
+    },
+    {
+      "file": "docs/screenshots/toolbox-launcher.png",
+      "sha256": "594672174a9b9f6d06e80cca013af62847f41eba26e886afc41ede61eafeeee6"
     },
     {
       "file": "electron/install-update.ps1",
@@ -23,7 +43,7 @@
     },
     {
       "file": "electron/main.cjs",
-      "sha256": "70eee3124d34ada7d78ba4e38c45128f0dd48ab0d2b5a53113e79cc9eceac176"
+      "sha256": "a29fd5ce8b2786fd015bbde47bdf7d7e1b9bf259a62c4a0739e5876c1021e5f4"
     },
     {
       "file": "electron/memory-budget.cjs",
@@ -31,7 +51,7 @@
     },
     {
       "file": "electron/preload.cjs",
-      "sha256": "eefd216463a4bb2f63940c5fb41d674d5a50e7cd465c866e742030cc64168c42"
+      "sha256": "be2185a8ea2c51fdf834c6224852c73f8dd38d8c15b81d6e442760000999ac3e"
     },
     {
       "file": "electron/update-core.cjs",
@@ -51,15 +71,15 @@
     },
     {
       "file": "package-lock.json",
-      "sha256": "f1b5629ce8c24be5e4e9391eb523d5998f27819d4f3bdf5e15e7a1b7ca8b9bf9"
+      "sha256": "88c36859cdc6273d5033fb79dff8693d4a1dfff1277a2390674c9d2ebf8fba09"
     },
     {
       "file": "package.json",
-      "sha256": "2f3a6e930ae67bedf37cc546f7da6c364a6b643b9b7aa91a94d46c31e7ae29b6"
+      "sha256": "0cbfb32191ec868b8b0e0cfa444b6a0674ceb681e2933ace1ba84cb0df4f4fa9"
     },
     {
       "file": "portable/README.txt",
-      "sha256": "6ae6fcfd6bc30a3b7ec90e1781f8d89c2f3ffcdb37f00938e74a699a258ea859"
+      "sha256": "dd72f3dfb1ec55cef4983bee90bd88774eed82f0364c581d033efea112cff372"
     },
     {
       "file": "portable/Start.cmd",
@@ -99,7 +119,7 @@
     },
     {
       "file": "scripts/public-source.mjs",
-      "sha256": "e9ab4f51db7207fcf7e2318bab333f8a144f04b0576a46124004d194bd580dcc"
+      "sha256": "b449a72027447d6b05d9602db066b6f1c469fcb9337297a98c5a041e8ad78cea"
     },
     {
       "file": "scripts/sign-release.mjs",
@@ -107,11 +127,11 @@
     },
     {
       "file": "src/App.css",
-      "sha256": "b3b36efbbe43a8bba5a1496aa0aeea5a857a2ec8d16eba4c4db6a34ec95809d2"
+      "sha256": "4899e9fb63284a9fd2881aeb1d2ca27624afd809c02501d31b5dc6853b9da4ed"
     },
     {
       "file": "src/App.tsx",
-      "sha256": "4d61b5e5fd95805f41ca5d094e9ff5cec877026bea79a89c3d99b65b4bc529c1"
+      "sha256": "3663f7dd7f0717f89e4031e6464b14f92baf3c6103a991b8366b3345cf56094d"
     },
     {
       "file": "src/InkLayer.tsx",
@@ -139,7 +159,7 @@
     },
     {
       "file": "src/main.tsx",
-      "sha256": "88a90a1e275869b177578367156a8317dfab7eade8a797d7b2665678e180de3f"
+      "sha256": "417619ee83e4b1afa24b644db31d569a36e5ed78393954486d1722a306de4fd9"
     },
     {
       "file": "src/pdf.ts",
@@ -162,12 +182,72 @@
       "sha256": "62aded19eff811d76f802fe499481acbce871a2107a6ffed28394170340c4244"
     },
     {
+      "file": "src/tools/BomCheckTool.tsx",
+      "sha256": "250615f7f9bee57ef01cd1ab70baec44ecc3d04e4c6a5fa11136a69fb7157c26"
+    },
+    {
+      "file": "src/tools/BomCompareTool.tsx",
+      "sha256": "a6c12d05ec78b04866479042d1789c37f12046b1b71952060e8f39423ebd211a"
+    },
+    {
+      "file": "src/tools/PcbTraceViaTool.tsx",
+      "sha256": "ac60ae76f967c8843c8b69776ccc2cbfce0f9118ef7fecaeb5b6720b7696ca27"
+    },
+    {
+      "file": "src/tools/PeripheralThermalTool.tsx",
+      "sha256": "a72fc2bc80a8dbfbc6ce1820693a001c605d9dc01d148f464128ddce9c1322e8"
+    },
+    {
+      "file": "src/tools/ResistorDividerTool.tsx",
+      "sha256": "9ca4d2e18247e93722522d0f4065fe2ab9de72efb89aef7e413beee4d9a5f741"
+    },
+    {
+      "file": "src/tools/SmdRcCalcTool.tsx",
+      "sha256": "e6bbb97eb8c08abb3349f874253109d7a3d1f8576b6cd29c891e1a64cd362495"
+    },
+    {
+      "file": "src/tools/ToolWindow.css",
+      "sha256": "9094a158ea967967cb592fe8d525fa9578b6d738bc7fef3dc5ad55b2134d4d6c"
+    },
+    {
+      "file": "src/tools/ToolWindow.tsx",
+      "sha256": "4fbcdafb0447c9348893b60203b50ac66dc464a69ab077f6b30314a3f80eed6b"
+    },
+    {
+      "file": "src/tools/bomCheck.ts",
+      "sha256": "791e4369a1bd83f8b9d3b8e5cb02dcb705ccef0ad15f1c78c24a320757d13ad5"
+    },
+    {
+      "file": "src/tools/bomCompare.ts",
+      "sha256": "fc97e71d519af88a9deeea22bd246d4ca528872afc98a56839b4c7b3c416f6f3"
+    },
+    {
+      "file": "src/tools/buckPresets.ts",
+      "sha256": "5a0b34a29bdc282923d22da7f3bca466a89becb439637964d7ceaac1a54be479"
+    },
+    {
+      "file": "src/tools/hardwareCalcs.ts",
+      "sha256": "f03f55b2cc7cd4817138af60b6c45cb732d83fe9895a8558c16217fc87e9bf81"
+    },
+    {
+      "file": "src/tools/registry.ts",
+      "sha256": "89657be0af311cf1c970e612c9f4c2162d87856fc8a2f1ba21a6dd9ec18c78ba"
+    },
+    {
+      "file": "src/tools/resistorDivider.ts",
+      "sha256": "92a1f3b4abdb72997c0f8538dea27879bdc9d567326e55b98cf6860f78350ff5"
+    },
+    {
+      "file": "src/tools/spreadsheet.ts",
+      "sha256": "414467424815b348dbbcc0ee0780894289b012297c936805d51e97e11554dd7a"
+    },
+    {
       "file": "tests/cache-budget.test.mjs",
       "sha256": "fb4f6ad582f28f4495e9e866a6f9d2f6f4800a03f0737747b000026577e84189"
     },
     {
       "file": "tests/electron.test.mjs",
-      "sha256": "e31baad0cfaa908dc0edb4abc50bed9d7df880e07f1678824385f7f3a8bf5038"
+      "sha256": "ea503d31d8a32605d26212a71df9994842402bbf5c41e7f8180c3f74bcc47a86"
     },
     {
       "file": "tests/encrypted-fixture.mjs",
@@ -175,7 +255,7 @@
     },
     {
       "file": "tests/public-source.test.mjs",
-      "sha256": "6235644ba1238642caa1e774816f589267ab64a3b7402ca43c5f10a92b04e05c"
+      "sha256": "bb3ac14f55dd500c54dc706e524b677748bcd575df22b6ac5fe250dbd526fa25"
     },
     {
       "file": "tests/reading.test.ts",
@@ -198,6 +278,10 @@
       "sha256": "887b4dabf571621be5563b5dbffa38e80cb585a848f4da79c8804ab8d585ac3c"
     },
     {
+      "file": "tests/tools.test.ts",
+      "sha256": "d0dbe91f4bbcc56991b3e2c06d5eef79a197f1d2534c6dfe7a487c96fae0192a"
+    },
+    {
       "file": "tests/update-electron-driver.cjs",
       "sha256": "27682b158988cae68f5656c47207e34cb0c37751f44d7632f3b4e3b811ef505e"
     },
@@ -207,7 +291,7 @@
     },
     {
       "file": "tests/viewer.test.mjs",
-      "sha256": "5745249db0049e15eb93507a84244d026e5bc24ea3220d5d1e36568154599f6c"
+      "sha256": "7f4edfe417e882d4374b9fa4ae8529873601c34ba80d0132e23a338d968e0989"
     },
     {
       "file": "tests/windows-update-fixture.mjs",

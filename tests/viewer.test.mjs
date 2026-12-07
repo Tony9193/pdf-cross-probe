@@ -1547,3 +1547,36 @@ test('external open selector handles legacy settings migration, replacement conf
     await custom.close()
   }
 })
+
+test('top-right toolbox icon opens independent tool windows and cross-probes BOM RefDes back to drawings', { timeout: 60000 }, async () => {
+  await page.getByRole('button', { name: '工程小工具', exact: true }).click()
+  const picker = page.getByRole('dialog', { name: '选择工程小工具' })
+  await picker.waitFor()
+  assert.equal(await picker.locator('.toolbox-item').count(), 6)
+
+  // Launch BOM Check tool in a new window and push problem RefDes R3501 back to the main PDF viewer.
+  const bomPopupPromise = page.waitForEvent('popup')
+  await picker.getByRole('button', { name: /BOM 位号 \/ 用量体检工具/ }).click()
+  const bomPage = await bomPopupPromise
+  await bomPage.getByRole('heading', { name: 'BOM 位号 / 用量体检工具', exact: true }).waitFor({ timeout: 30000 })
+  assert.equal(await picker.count(), 0)
+
+  const bomCsv = Buffer.from('\uFEFF序号,料号,中文名称,规格,厂商料号,用量,位号\n1,PN-001,贴片电阻 0402,10K 1% 0402,RC0402FR-0710KL,2,R3501\n', 'utf8')
+  await bomPage.locator('input[type="file"]').setInputFiles({
+    name: 'check-sample.csv',
+    mimeType: 'text/csv',
+    buffer: bomCsv,
+  })
+  await bomPage.getByRole('button', { name: /推送问题位号至图纸/ }).waitFor({ timeout: 15000 })
+  await bomPage.getByRole('button', { name: /推送问题位号至图纸/ }).click()
+
+  await page.waitForFunction(() => document.querySelector('[data-position="0:R3501"]')?.textContent === '1 / 1')
+  assert.equal(await page.locator('[data-position="1:R3501"]').textContent(), '1 / 1')
+
+  // Switch active tool inside the tool window to Resistor Divider & Buck calculator and verify preset + fixed-R solver.
+  await bomPage.getByLabel('切换当前窗口工具').selectOption('resistor_divider')
+  await bomPage.getByRole('heading', { name: '分压电阻 & Buck / LDO 反馈配比计算器', exact: true }).waitFor()
+  await bomPage.getByText('SY8089A').first().waitFor({ timeout: 15000 })
+  assert.ok((await bomPage.textContent('body')).includes('49.9 kΩ'))
+  await bomPage.close()
+})

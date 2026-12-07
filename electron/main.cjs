@@ -26,6 +26,15 @@ let updater
 let nextWorkspaceNumber = 1
 const mainWindows = new Map()
 const windowOwners = new Map()
+const toolWindows = new Map()
+const toolSpecs = new Map([
+  ['bom_compare', { title: 'BOM 双文件比对工具', width: 1260, height: 860 }],
+  ['bom_check', { title: 'BOM 位号 / 用量体检工具', width: 1180, height: 840 }],
+  ['resistor_divider', { title: '分压电阻 & Buck / LDO 反馈配比计算器', width: 1140, height: 840 }],
+  ['pcb_trace_via', { title: 'PCB 走线宽度 / 过孔载流与压降速算器', width: 1080, height: 800 }],
+  ['smd_rc_calc', { title: '贴片阻容丝印解码 & RC 滤波速算', width: 1060, height: 780 }],
+  ['peripheral_thermal', { title: 'I2C 上拉 / LED 限流 / LDO 热阻温升速算', width: 1080, height: 800 }],
+])
 const externalOpenQueue = []
 const pendingLaunchDeliveries = new Map()
 let activeExternalOpen = null
@@ -587,6 +596,75 @@ handleViewerIPC('desktop:update-page', (_owner, _event, target) => {
     return shell.openExternal(`${releaseTagBase}${target}`)
   }
   throw new Error('Invalid update page target')
+})
+
+function verifyViewerOrToolSender(event) {
+  if (!event.senderFrame || event.senderFrame !== event.sender.mainFrame || !viewerUrl(event.senderFrame.url)) {
+    throw new Error('Untrusted request')
+  }
+  const url = new URL(event.senderFrame.url)
+  const owner = windowOwners.get(event.sender.id)
+  const context = owner && mainWindows.get(owner)
+  if (context && url.searchParams.get('session') === context.sessionId) {
+    return { kind: 'viewer', sessionId: context.sessionId }
+  }
+  const entry = toolWindows.get(event.sender.id)
+  if (entry && url.searchParams.get('toolToken') === entry.token) {
+    return { kind: 'tool', sessionId: entry.targetSession }
+  }
+  throw new Error('Untrusted request')
+}
+
+function createToolWindow(toolId, targetSession = '') {
+  if (closing || updater?.getStatus().phase === 'installing') throw new Error('Application update is in progress')
+  const spec = toolSpecs.get(toolId)
+  if (!spec) throw new Error('Invalid tool identifier')
+  const safeSession = typeof targetSession === 'string' && /^[0-9a-f-]{1,64}$/i.test(targetSession) ? targetSession : ''
+  const toolToken = randomUUID()
+  const preload = path.join(__dirname, 'preload.cjs')
+  const window = new BrowserWindow({
+    width: spec.width,
+    height: spec.height,
+    minWidth: 720,
+    minHeight: 520,
+    title: `PDF Cross Probe · ${spec.title}`,
+    backgroundColor: '#f3f6f5',
+    show: false,
+    webPreferences: { preload, nodeIntegration: false, contextIsolation: true, sandbox: true, webSecurity: true },
+  })
+  const id = window.webContents.id
+  let windowClosing = false
+  toolWindows.set(id, { window, token: toolToken, targetSession: safeSession })
+  secureWindow(window)
+  window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
+  window.once('ready-to-show', () => window.show())
+  window.on('close', () => { windowClosing = true })
+  window.on('closed', () => { toolWindows.delete(id) })
+  const query = `tool=${encodeURIComponent(toolId)}${safeSession ? `&targetSession=${encodeURIComponent(safeSession)}` : ''}&toolToken=${toolToken}`
+  void window.loadURL(`${origin}/index.html?${query}`).catch(error => {
+    if (!closing && !windowClosing) console.error(`Unable to load tool window: ${error.message}`)
+  })
+  return window
+}
+
+ipcMain.handle('desktop:open-tool-window', (event, toolId) => {
+  const caller = verifyViewerOrToolSender(event)
+  createToolWindow(String(toolId ?? ''), caller.sessionId)
+  return { ok: true }
+})
+ipcMain.handle('desktop:focus-session', (event, requestedSession) => {
+  const caller = verifyViewerOrToolSender(event)
+  const targetSession = typeof requestedSession === 'string' && requestedSession ? requestedSession : caller.sessionId
+  if (!targetSession) return { ok: false }
+  for (const [window, context] of mainWindows.entries()) {
+    if (context.sessionId === targetSession && !window.isDestroyed() && !context.closing) {
+      if (window.isMinimized()) window.restore()
+      window.focus()
+      lastFocusedMainWindow = window
+      return { ok: true }
+    }
+  }
+  return { ok: false }
 })
 
 function createMainWindow(options = {}) {
