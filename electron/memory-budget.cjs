@@ -1,3 +1,5 @@
+const fsPromises = require('node:fs/promises')
+
 // Global optional raster-cache pools, in pixels (RGBA costs about 4 bytes/pixel).
 const pools = [0, 24_000_000, 64_000_000]
 function createMemoryPolicy() {
@@ -15,4 +17,40 @@ function createMemoryPolicy() {
     return pools[tier]
   }
 }
-module.exports = { createMemoryPolicy }
+
+function parseLinuxMeminfo(content) {
+  if (typeof content !== 'string') return null
+  const values = new Map()
+  for (const line of content.split(/\r?\n/)) {
+    const match = /^([A-Za-z_()]+):\s+(\d+)\s*kB\b/i.exec(line.trim())
+    if (match) values.set(match[1], Number(match[2]))
+  }
+  const total = values.get('MemTotal')
+  const available = values.get('MemAvailable') ?? (
+    values.has('MemFree')
+      ? (values.get('MemFree') ?? 0) + (values.get('Buffers') ?? 0) + (values.get('Cached') ?? 0)
+      : undefined
+  )
+  if (!Number.isFinite(total) || total <= 0 || !Number.isFinite(available) || available < 0) return null
+  return { free: Math.min(total, available), total }
+}
+
+async function sampleSystemMemoryKB(platform = process.platform, deps = {}) {
+  const getInfo = deps.getSystemMemoryInfo ?? (() => process.getSystemMemoryInfo?.())
+  if (platform === 'win32') {
+    const info = getInfo()
+    return info && Number.isFinite(info.free) && Number.isFinite(info.total) ? { free: info.free, total: info.total } : null
+  }
+  if (platform === 'linux') {
+    const readMeminfo = deps.readMeminfo ?? (() => fsPromises.readFile('/proc/meminfo', 'utf8'))
+    try {
+      const parsed = parseLinuxMeminfo(await readMeminfo())
+      if (parsed) return parsed
+    } catch {}
+    const info = getInfo()
+    return info && Number.isFinite(info.free) && Number.isFinite(info.total) ? { free: info.free, total: info.total } : null
+  }
+  return null
+}
+
+module.exports = { createMemoryPolicy, parseLinuxMeminfo, sampleSystemMemoryKB }

@@ -1040,7 +1040,7 @@ export default function PdfPane(props: Props) {
   const handleWheel = useEffectEvent((event: WheelEvent) => {
     const scroll = scrollRef.current
     if (!scroll || !session || !event.deltaY) return
-    if (!event.ctrlKey) {
+    if (!(event.ctrlKey || event.metaKey)) {
       if (readingMode !== 'wheel-page' || Math.abs(event.deltaX) > Math.abs(event.deltaY) || event.shiftKey || getSelection()?.toString()) return
       const delta = event.deltaY * (event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? scroll.clientHeight : 1)
       const atEdge = delta > 0 ? scroll.scrollTop + scroll.clientHeight >= scroll.scrollHeight - 2 : scroll.scrollTop <= 2

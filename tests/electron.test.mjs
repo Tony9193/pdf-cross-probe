@@ -13,9 +13,18 @@ import { zipSync } from 'fflate'
 import { encryptedPdf } from './encrypted-fixture.mjs'
 import { removeUpdateFixture } from './windows-update-fixture.mjs'
 
+const modKey = process.platform === 'darwin' ? 'Meta' : 'Control'
+
+function resolveDefaultPackagedExecutable(outputDir) {
+  const archSuffix = process.arch === 'x64' ? '' : `-${process.arch}`
+  if (process.platform === 'win32') return path.resolve(outputDir, `win${archSuffix}-unpacked/PDF Cross Probe.exe`)
+  if (process.platform === 'darwin') return path.resolve(outputDir, `mac${archSuffix}/PDF Cross Probe.app/Contents/MacOS/PDF Cross Probe`)
+  return path.resolve(outputDir, `linux${archSuffix}-unpacked/pdf-cross-probe`)
+}
+
 test('desktop updater processes trusted redirects and rejects untrusted or endless redirects', { timeout: 60000 }, async () => {
   const configuration = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'))
-  const packaged = path.resolve(process.env.PDF_TEST_EXECUTABLE ?? path.join(configuration.build.directories.output, 'win-unpacked/PDF Cross Probe.exe'))
+  const packaged = path.resolve(process.env.PDF_TEST_EXECUTABLE ?? resolveDefaultPackagedExecutable(configuration.build.directories.output))
   const executablePath = !process.env.PDF_TEST_SOURCE && existsSync(packaged) ? packaged : undefined
   const temporary = mkdtempSync(path.join(tmpdir(), 'pdf-update-redirect-'))
   const env = { ...process.env, PDF_CROSS_PROBE_MOCK_REGISTRY: '1' }
@@ -85,7 +94,7 @@ test('desktop updater processes trusted redirects and rejects untrusted or endle
 
 test('desktop updater verifies and downloads signed releases through redirects, rate limits and cancellation', { timeout: 120000 }, async () => {
   const configuration = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'))
-  const packaged = path.resolve(process.env.PDF_TEST_EXECUTABLE ?? path.join(configuration.build.directories.output, 'win-unpacked/PDF Cross Probe.exe'))
+  const packaged = path.resolve(process.env.PDF_TEST_EXECUTABLE ?? resolveDefaultPackagedExecutable(configuration.build.directories.output))
   const executablePath = !process.env.PDF_TEST_SOURCE && existsSync(packaged) ? packaged : undefined
   const temporary = mkdtempSync(path.join(tmpdir(), 'pdf-update-electron-'))
   const target = path.join(temporary, 'viewer')
@@ -300,14 +309,22 @@ test('desktop loads PDFs offline and links native windows from a portable path',
   const buffer = Buffer.from(await pdf.save())
   const configuration = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'))
   const packaged = process.env.PDF_TEST_EXECUTABLE ? path.resolve(process.env.PDF_TEST_EXECUTABLE)
-    : path.resolve(configuration.build.directories.output, 'win-unpacked/PDF Cross Probe.exe')
+    : resolveDefaultPackagedExecutable(configuration.build.directories.output)
   if (process.env.PDF_TEST_EXECUTABLE) assert.ok(existsSync(packaged), 'The specified desktop executable does not exist')
   const temporary = mkdtempSync(path.join(tmpdir(), 'PDF 便携测试 '))
   let executablePath
   if (!process.env.PDF_TEST_SOURCE && existsSync(packaged)) {
     const folder = path.join(temporary, 'app')
-    cpSync(path.dirname(packaged), folder, { recursive: true })
-    executablePath = path.join(folder, 'PDF Cross Probe.exe')
+    if (process.platform === 'darwin' && packaged.includes('.app/')) {
+      const appBundle = path.resolve(packaged, '../../..')
+      const destBundle = path.join(folder, path.basename(appBundle))
+      mkdirSync(folder, { recursive: true })
+      cpSync(appBundle, destBundle, { recursive: true })
+      executablePath = path.join(destBundle, 'Contents/MacOS/PDF Cross Probe')
+    } else {
+      cpSync(path.dirname(packaged), folder, { recursive: true })
+      executablePath = path.join(folder, path.basename(packaged))
+    }
   }
   const env = { ...process.env, PDF_CROSS_PROBE_MOCK_REGISTRY: '1' }
   delete env.ELECTRON_RUN_AS_NODE
@@ -325,11 +342,15 @@ test('desktop loads PDFs offline and links native windows from a portable path',
       { require: 'undefined', process: 'undefined', secure: true })
     assert.equal(await app.evaluate(async ({ app }) => {
       const fs = process.getBuiltinModule('fs').promises, path = process.getBuiltinModule('path')
-      const target = path.join(app.getPath('userData'), 'helper-check.ps1')
-      await fs.copyFile(path.join(app.getAppPath(), 'electron/install-update.ps1'), target)
-      const content = await fs.readFile(target, 'utf8')
-      await fs.rm(target)
-      return content.startsWith('param(') && content.includes('Encoding]::UTF8')
+      const psTarget = path.join(app.getPath('userData'), 'helper-check.ps1')
+      const shTarget = path.join(app.getPath('userData'), 'helper-check.sh')
+      await fs.copyFile(path.join(app.getAppPath(), 'electron/install-update.ps1'), psTarget)
+      await fs.copyFile(path.join(app.getAppPath(), 'electron/install-update.sh'), shTarget)
+      const psContent = await fs.readFile(psTarget, 'utf8')
+      const shContent = await fs.readFile(shTarget, 'utf8')
+      await fs.rm(psTarget)
+      await fs.rm(shTarget)
+      return psContent.startsWith('param(') && psContent.includes('Encoding]::UTF8') && shContent.startsWith('#!/bin/sh')
     }), true)
     for (const slot of [0, 1]) {
       await main.locator(`[data-slot="${slot}"] input[type=file]`).setInputFiles({ name: `中文 图纸 ${slot}.pdf`, mimeType: 'application/pdf', buffer })
@@ -392,10 +413,10 @@ test('desktop loads PDFs offline and links native windows from a portable path',
     assert.ok(bluePixels > 20, `Expected visible blue selection pixels in Electron, got ${bluePixels}`)
     if (clipboard.writable) {
       try {
-        await main.keyboard.press('Control+c')
+        await main.keyboard.press(`${modKey}+c`)
         assert.equal(await app.evaluate(async ({ clipboard }) => await clipboard.readText()), selected)
         await main.getByRole('textbox', { name: '关键词', exact: true }).focus()
-        await main.keyboard.press('Control+v')
+        await main.keyboard.press(`${modKey}+v`)
         assert.equal(await main.getByRole('textbox', { name: '关键词', exact: true }).inputValue(), selected)
         await main.getByRole('textbox', { name: '关键词', exact: true }).fill('')
       } finally {
@@ -409,10 +430,10 @@ test('desktop loads PDFs offline and links native windows from a portable path',
         document.addEventListener('copy', event => { window.desktopCopied = getSelection().toString(); event.preventDefault() }, { once: true })
         document.addEventListener('paste', event => { window.desktopPasteFired = true; event.preventDefault() }, { once: true })
       })
-      await main.keyboard.press('Control+c')
+      await main.keyboard.press(`${modKey}+c`)
       assert.equal(await main.evaluate(() => window.desktopCopied), selected)
       await main.getByRole('textbox', { name: '关键词', exact: true }).focus()
-      await main.keyboard.press('Control+v')
+      await main.keyboard.press(`${modKey}+v`)
       assert.equal(await main.evaluate(() => window.desktopPasteFired), true)
       console.log(JSON.stringify({ nativeCopyPaste: 'verified-copy-paste-events', preservedHostClipboard: true }))
     }
@@ -485,11 +506,15 @@ test('desktop loads PDFs offline and links native windows from a portable path',
     await main.getByRole('button', { name: '偏好设置' }).click()
     const settingsDialog = main.getByRole('dialog', { name: '偏好设置' })
     await settingsDialog.waitFor()
-    assert.ok((await settingsDialog.textContent()).includes('未注册系统关联'))
-    await settingsDialog.getByRole('button', { name: '注册右键与打开方式' }).click()
-    await main.waitForFunction(() => document.querySelector('.shell-status-badge')?.classList.contains('is-enabled'))
-    await settingsDialog.getByRole('button', { name: '取消右键与关联' }).click()
-    await main.waitForFunction(() => !document.querySelector('.shell-status-badge')?.classList.contains('is-enabled'))
+    if (process.platform === 'win32' || process.platform === 'linux') {
+      assert.ok((await settingsDialog.textContent()).includes('未注册系统关联'))
+      await settingsDialog.getByRole('button', { name: '注册右键与打开方式' }).click()
+      await main.waitForFunction(() => document.querySelector('.shell-status-badge')?.classList.contains('is-enabled'))
+      await settingsDialog.getByRole('button', { name: '取消右键与关联' }).click()
+      await main.waitForFunction(() => !document.querySelector('.shell-status-badge')?.classList.contains('is-enabled'))
+    } else if (process.platform === 'darwin') {
+      assert.ok((await settingsDialog.textContent()).includes('macOS 访达（Finder）与程序坞集成'))
+    }
     await app.evaluate(({ session }) => session.fromPartition('updates').protocol.handle('https', () =>
       new Response(JSON.stringify({ tag_name: 'v1.0.0', draft: false, prerelease: false, assets: [] }), { headers: { 'Content-Type': 'application/json' } })))
     await settingsDialog.getByRole('button', { name: '检查更新', exact: true }).click()
@@ -515,7 +540,7 @@ test('desktop loads PDFs offline and links native windows from a portable path',
 
 test('relaunch creates independent blank windows and external PDF launches route across isolated workspaces', { timeout: 240000 }, async () => {
   const configuration = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'))
-  const packaged = path.resolve(process.env.PDF_TEST_EXECUTABLE ?? path.join(configuration.build.directories.output, 'win-unpacked/PDF Cross Probe.exe'))
+  const packaged = path.resolve(process.env.PDF_TEST_EXECUTABLE ?? resolveDefaultPackagedExecutable(configuration.build.directories.output))
   const executablePath = !process.env.PDF_TEST_SOURCE && existsSync(packaged) ? packaged : undefined
   const temporary = mkdtempSync(path.join(tmpdir(), 'pdf-windows-'))
   const env = { ...process.env, PDF_CROSS_PROBE_MOCK_REGISTRY: '1' }
@@ -714,7 +739,7 @@ test('relaunch creates independent blank windows and external PDF launches route
 
 test('external open commits once across slow read races, host close, and cancelled ink discard', { timeout: 120000 }, async () => {
   const configuration = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'))
-  const packaged = path.resolve(process.env.PDF_TEST_EXECUTABLE ?? path.join(configuration.build.directories.output, 'win-unpacked/PDF Cross Probe.exe'))
+  const packaged = path.resolve(process.env.PDF_TEST_EXECUTABLE ?? resolveDefaultPackagedExecutable(configuration.build.directories.output))
   const executablePath = !process.env.PDF_TEST_SOURCE && existsSync(packaged) ? packaged : undefined
   const temporary = mkdtempSync(path.join(tmpdir(), 'pdf-ext-race-'))
   const env = { ...process.env, PDF_CROSS_PROBE_MOCK_REGISTRY: '1' }

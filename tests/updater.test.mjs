@@ -12,8 +12,8 @@ import { zipSync } from 'fflate'
 import { removeUpdateFixture } from './windows-update-fixture.mjs'
 
 const require = createRequire(import.meta.url)
-const { compareVersions, safeEntry, verifyManifest, inspectArchive } = require('../electron/update-core.cjs')
-const { createUpdater, allowedURL } = require('../electron/updater.cjs')
+const { compareVersions, expectedAssetName, resolveUpdateTarget, safeBundleSymlink, safeEntry, validateFiles, verifyManifest, inspectArchive } = require('../electron/update-core.cjs')
+const { createUpdater, allowedURL, resolveInstallLayout } = require('../electron/updater.cjs')
 const hash = value => createHash('sha256').update(value).digest('hex')
 const keys = generateKeyPairSync('ed25519')
 const publicKey = keys.publicKey.export({ type: 'spki', format: 'der' }).toString('base64')
@@ -297,6 +297,134 @@ test('update controller enforces same/cross-volume disk budgets and protects unf
     assert.equal(zipRequests, 1)
     await retry.dispose()
   } finally { await rm(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }) }
+})
+
+test('multi-OS and multi-arch manifests, bundle symlinks, and install layouts validate across win32/darwin/linux x x64/arm64', async () => {
+  const targets = [
+    { platform: 'win32', arch: 'arm64', osKey: 'win', manifestName: 'update-manifest-win-arm64.json',
+      files: { 'PDF Cross Probe.exe': Buffer.from('arm64 exe'), 'resources/app.asar': Buffer.from('asar') } },
+    { platform: 'linux', arch: 'x64', osKey: 'linux', manifestName: 'update-manifest-linux-x64.json',
+      files: { 'pdf-cross-probe': Buffer.from('elf x64'), 'resources/app.asar': Buffer.from('asar') } },
+    { platform: 'linux', arch: 'arm64', osKey: 'linux', manifestName: 'update-manifest-linux-arm64.json',
+      files: { 'pdf-cross-probe': Buffer.from('elf arm64'), 'resources/app.asar': Buffer.from('asar') } },
+    { platform: 'darwin', arch: 'arm64', osKey: 'mac', manifestName: 'update-manifest-mac-arm64.json',
+      files: {
+        'PDF Cross Probe.app/Contents/MacOS/PDF Cross Probe': Buffer.from('macho arm64'),
+        'PDF Cross Probe.app/Contents/Resources/app.asar': Buffer.from('asar'),
+      } },
+    { platform: 'darwin', arch: 'x64', osKey: 'mac', manifestName: 'update-manifest-mac-x64.json',
+      files: {
+        'PDF Cross Probe.app/Contents/MacOS/PDF Cross Probe': Buffer.from('macho x64'),
+        'PDF Cross Probe.app/Contents/Resources/app.asar': Buffer.from('asar'),
+      } },
+  ]
+
+  for (const spec of targets) {
+    const resolved = resolveUpdateTarget({ platform: spec.platform, arch: spec.arch })
+    assert.equal(resolved.manifestName, spec.manifestName)
+    const assetName = expectedAssetName('1.3.0', resolved)
+    assert.equal(assetName, `PDF-Cross-Probe-1.3.0-${spec.osKey}-${spec.arch}.zip`)
+    const archive = zipSync(spec.files)
+    const manifest = {
+      schema: 1,
+      version: '1.3.0',
+      platform: spec.platform,
+      arch: spec.arch,
+      asset: assetName,
+      size: archive.length,
+      sha256: hash(archive),
+      files: Object.entries(spec.files).map(([name, buf]) => ({ path: name, size: buf.length, sha256: hash(buf) })),
+    }
+    const envelope = { manifest, signature: sign(null, Buffer.from(JSON.stringify(manifest)), keys.privateKey).toString('base64') }
+    const release = {
+      tag_name: 'v1.3.0',
+      draft: false,
+      prerelease: false,
+      assets: [
+        { name: spec.manifestName, state: 'uploaded', size: 2048,
+          browser_download_url: `https://github.com/Tony9193/pdf-cross-probe/releases/download/v1.3.0/${spec.manifestName}` },
+        { name: assetName, state: 'uploaded', size: archive.length, digest: `sha256:${manifest.sha256}`,
+          browser_download_url: `https://github.com/Tony9193/pdf-cross-probe/releases/download/v1.3.0/${assetName}` },
+      ],
+    }
+    const verified = verifyManifest(envelope, release, '1.2.0', publicKey, resolved)
+    assert.equal(verified.manifest.platform, spec.platform)
+    assert.equal(verified.manifest.arch, spec.arch)
+    // Reject cross-arch or cross-OS mismatch cleanly
+    const wrongTarget = spec.arch === 'x64' ? { platform: spec.platform, arch: 'arm64' } : { platform: spec.platform, arch: 'x64' }
+    assert.throws(() => verifyManifest(envelope, release, '1.2.0', publicKey, wrongTarget), /Incompatible/)
+  }
+
+  // Symlink validation: allowed strictly inside PDF Cross Probe.app/ on darwin; rejected outside bundle or on win32/linux
+  assert.equal(
+    safeBundleSymlink('PDF Cross Probe.app/Contents/Frameworks/Electron.framework/Electron', 'Versions/Current/Electron'),
+    'Versions/Current/Electron',
+  )
+  assert.throws(() => safeBundleSymlink('PDF Cross Probe.app/Contents/Frameworks/Escape', '../../../../etc/passwd'), /escapes/)
+  assert.throws(() => safeBundleSymlink('PDF Cross Probe.app/Contents/Frameworks/Abs', '/etc/passwd'), /Unsafe/)
+  const linkTarget = 'Versions/Current/Electron'
+  const darwinFiles = [
+    { path: 'PDF Cross Probe.app/Contents/MacOS/PDF Cross Probe', size: 10, sha256: 'a'.repeat(64) },
+    { path: 'PDF Cross Probe.app/Contents/Resources/app.asar', size: 10, sha256: 'b'.repeat(64) },
+    { path: 'PDF Cross Probe.app/Contents/Frameworks/Electron', size: Buffer.byteLength(linkTarget), sha256: hash(Buffer.from(linkTarget)), link: linkTarget },
+  ]
+  assert.equal(validateFiles(darwinFiles, 'darwin').length, 3)
+  assert.throws(() => validateFiles(darwinFiles, 'linux'), /only supported on macOS/)
+
+  // Verify Linux x64 and macOS arm64 install layout resolution and Linux end-to-end updater check + download staging
+  const directory = await mkdtemp(path.join(tmpdir(), 'pdf-multiplatform-layout-'))
+  try {
+    const linuxDir = path.join(directory, 'linux-app')
+    await mkdir(linuxDir)
+    await writeFile(path.join(linuxDir, 'pdf-cross-probe'), 'old linux binary')
+    const linuxLayout = await resolveInstallLayout(path.join(linuxDir, 'pdf-cross-probe'), 'linux')
+    assert.equal(linuxLayout.execRel, 'pdf-cross-probe')
+    assert.equal(linuxLayout.helperFile, 'install-update.sh')
+
+    const macApp = path.join(directory, 'apps', 'PDF Cross Probe.app', 'Contents', 'MacOS')
+    await mkdir(macApp, { recursive: true })
+    await writeFile(path.join(macApp, 'PDF Cross Probe'), 'old mac binary')
+    const macLayout = await resolveInstallLayout(path.join(macApp, 'PDF Cross Probe'), 'darwin')
+    assert.equal(path.basename(macLayout.target), 'PDF Cross Probe.app')
+    assert.equal(macLayout.execRel, 'Contents/MacOS/PDF Cross Probe')
+    assert.equal(macLayout.helperFile, 'install-update.sh')
+
+    const linuxContents = { 'pdf-cross-probe': Buffer.from('new linux elf'), 'resources/app.asar': Buffer.from('new linux asar') }
+    const linuxArchive = zipSync(linuxContents)
+    const linuxAsset = 'PDF-Cross-Probe-1.3.0-linux-x64.zip'
+    const linuxManifest = {
+      schema: 1, version: '1.3.0', platform: 'linux', arch: 'x64',
+      asset: linuxAsset, size: linuxArchive.length, sha256: hash(linuxArchive),
+      files: Object.entries(linuxContents).map(([name, buf]) => ({ path: name, size: buf.length, sha256: hash(buf) })),
+    }
+    const linuxEnvelope = { manifest: linuxManifest, signature: sign(null, Buffer.from(JSON.stringify(linuxManifest)), keys.privateKey).toString('base64') }
+    const linuxRelease = {
+      tag_name: 'v1.3.0', draft: false, prerelease: false,
+      assets: [
+        { name: 'update-manifest-linux-x64.json', state: 'uploaded', size: 2048,
+          browser_download_url: 'https://github.com/Tony9193/pdf-cross-probe/releases/download/v1.3.0/update-manifest-linux-x64.json' },
+        { name: linuxAsset, state: 'uploaded', size: linuxArchive.length, digest: `sha256:${linuxManifest.sha256}`,
+          browser_download_url: `https://github.com/Tony9193/pdf-cross-probe/releases/download/v1.3.0/${linuxAsset}` },
+      ],
+    }
+    const linuxUpdater = createUpdater({
+      version: '1.2.0', packaged: true, platform: 'linux', arch: 'x64', publicKey,
+      userData: path.join(directory, 'linux-profile'),
+      executablePath: path.join(linuxDir, 'pdf-cross-probe'),
+      sameVolume: true,
+      statfs: async () => ({ bavail: 512 * 1024 * 1024, bsize: 1 }),
+      fetch: async url => {
+        if (url.endsWith('/latest')) return new Response(JSON.stringify(linuxRelease))
+        if (url.endsWith('update-manifest-linux-x64.json')) return new Response(JSON.stringify(linuxEnvelope))
+        return new Response(linuxArchive)
+      },
+    })
+    assert.equal((await linuxUpdater.check(true)).phase, 'available')
+    assert.equal((await linuxUpdater.download()).phase, 'ready')
+    await linuxUpdater.dispose()
+  } finally {
+    await rm(directory, { recursive: true, force: true })
+  }
 })
 
 test('Windows installer starts the real new viewer and rolls back a broken executable', {

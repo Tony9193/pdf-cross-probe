@@ -1,13 +1,13 @@
 const { createHash, randomUUID } = require('node:crypto')
 const filesystem = process.versions.electron ? require('original-fs') : require('node:fs')
 const { createWriteStream, createReadStream, constants } = filesystem
-const { access, lstat, mkdir, mkdtemp, readdir, readFile, realpath, rm, statfs, writeFile } = filesystem.promises
+const { access, chmod, lstat, mkdir, mkdtemp, readdir, readFile, readlink, realpath, rm, stat, statfs, writeFile } = filesystem.promises
 const { copyFile } = require('node:fs/promises')
 const path = require('node:path')
 const { spawn } = require('node:child_process')
 const { Transform, Readable } = require('node:stream')
 const { pipeline } = require('node:stream/promises')
-const { compareVersions, inspectArchive, limits, verifyManifest } = require('./update-core.cjs')
+const { compareVersions, expectedAssetName, inspectArchive, limits, resolveUpdateTarget, verifyManifest } = require('./update-core.cjs')
 const trustKey = require('./update-key.cjs')
 
 const repository = 'https://api.github.com/repos/Tony9193/pdf-cross-probe/releases/latest'
@@ -98,10 +98,57 @@ function waitForInstaller(work, token) {
   })
 }
 
+function shellQuote(value) {
+  return `'${String(value).replaceAll("'", "'\\''")}'`
+}
+
+async function resolveInstallLayout(executablePath, platform) {
+  if (platform === 'win32') {
+    const rawDir = path.dirname(executablePath)
+    if (path.basename(executablePath) !== 'PDF Cross Probe.exe' || (await lstat(rawDir)).isSymbolicLink()) {
+      throw new Error('Unsafe portable directory')
+    }
+    const target = await realpath(rawDir), parent = path.dirname(target)
+    if (target === parent) throw new Error('Unsafe portable directory')
+    return { target, parent, execRel: 'PDF Cross Probe.exe', helperFile: 'install-update.ps1' }
+  }
+  if (platform === 'linux') {
+    const rawDir = path.dirname(executablePath)
+    if (path.basename(executablePath) !== 'pdf-cross-probe' || (await lstat(rawDir)).isSymbolicLink()) {
+      throw new Error('Unsafe portable directory')
+    }
+    const target = await realpath(rawDir), parent = path.dirname(target)
+    if (target === parent) throw new Error('Unsafe portable directory')
+    return { target, parent, execRel: 'pdf-cross-probe', helperFile: 'install-update.sh' }
+  }
+  if (platform === 'darwin') {
+    const macOsDir = path.dirname(executablePath)
+    const contentsDir = path.dirname(macOsDir)
+    const rawBundle = path.dirname(contentsDir)
+    if (path.basename(executablePath) !== 'PDF Cross Probe' ||
+        path.basename(macOsDir) !== 'MacOS' ||
+        path.basename(contentsDir) !== 'Contents' ||
+        path.basename(rawBundle) !== 'PDF Cross Probe.app' ||
+        (await lstat(rawBundle)).isSymbolicLink()) {
+      throw new Error('Unsafe macOS app bundle')
+    }
+    const target = await realpath(rawBundle), parent = path.dirname(target)
+    if (target === parent || parent === '/Volumes' || target.startsWith('/Volumes/')) {
+      const error = new Error('Read-only mounted volume')
+      error.userMessage = '当前程序在只读镜像卷中运行，请先将应用拖入应用程序目录或手动下载更新'
+      throw error
+    }
+    return { target, parent, execRel: 'Contents/MacOS/PDF Cross Probe', helperFile: 'install-update.sh' }
+  }
+  throw new Error(`Unsupported platform: ${platform}`)
+}
+
 function createUpdater(options) {
   let state = { phase: 'idle', currentVersion: options.version, releasePage }
   let selected = null, active = null, checking = null, downloading = null, lastCheck = 0
   let work = null, stage = null, disposing = null
+  const runtimePlatform = options.platform ?? process.platform
+  const runtimeArch = options.arch ?? process.arch
   const root = path.join(options.userData, 'updates')
   const statfsFn = options.statfs ?? statfs
   const notify = patch => { state = { ...state, ...patch }; options.onStatus?.({ ...state }); return { ...state } }
@@ -112,7 +159,9 @@ function createUpdater(options) {
   }
 
   function isSameTarget(a, b) {
-    return path.resolve(a).toLowerCase() === path.resolve(b).toLowerCase()
+    return runtimePlatform === 'linux'
+      ? path.resolve(a) === path.resolve(b)
+      : path.resolve(a).toLowerCase() === path.resolve(b).toLowerCase()
   }
 
   function isPidAlive(pid) {
@@ -256,9 +305,10 @@ function createUpdater(options) {
       selected = null
       return notify({ phase: 'up-to-date', version: options.version, message: '当前已是最新版本' })
     }
-    const manifestUrl = `https://github.com/Tony9193/pdf-cross-probe/releases/download/v${version}/update-manifest.json`
+    const targetInfo = resolveUpdateTarget({ platform: runtimePlatform, arch: runtimeArch })
+    const manifestUrl = `https://github.com/Tony9193/pdf-cross-probe/releases/download/v${version}/${targetInfo.manifestName}`
     const envelope = await json(manifestUrl, signal)
-    const assetName = `PDF-Cross-Probe-${version}-win-x64.zip`
+    const assetName = expectedAssetName(version, targetInfo)
     const syntheticRelease = {
       tag_name: `v${version}`,
       draft: false,
@@ -271,7 +321,7 @@ function createUpdater(options) {
         browser_download_url: `https://github.com/Tony9193/pdf-cross-probe/releases/download/v${version}/${assetName}`,
       }],
     }
-    selected = verifyManifest(envelope, syntheticRelease, options.version, options.publicKey ?? trustKey)
+    selected = verifyManifest(envelope, syntheticRelease, options.version, options.publicKey ?? trustKey, targetInfo)
     const notes = typeof envelope?.manifest?.notes === 'string' ? envelope.manifest.notes.slice(0, 8000) : ''
     return notify({ phase: 'available', version, notes, total: selected.manifest.size, message: '' })
   }
@@ -285,6 +335,7 @@ function createUpdater(options) {
     notify({ phase: 'checking', message: '', received: 0, total: 0, progress: 0 })
     checking = (async () => {
       try {
+        const targetInfo = resolveUpdateTarget({ platform: runtimePlatform, arch: runtimeArch })
         let release
         try {
           release = await json(repository, controller.signal)
@@ -298,13 +349,16 @@ function createUpdater(options) {
           selected = null
           return notify({ phase: 'up-to-date', version: options.version, message: '当前已是最新版本' })
         }
-        const asset = release.assets?.find(entry => entry.name === 'update-manifest.json' && entry.state === 'uploaded')
+        const candidateNames = [targetInfo.manifestName, targetInfo.fallbackManifestName].filter(Boolean)
+        const asset = candidateNames
+          .map(name => release.assets?.find(entry => entry.name === name && entry.state === 'uploaded'))
+          .find(Boolean)
         if (!asset || asset.size > 1024 * 1024) throw new Error('Missing signed update manifest')
         const url = allowedURL(asset.browser_download_url)
-        const expected = `/tony9193/pdf-cross-probe/releases/download/v${version}/update-manifest.json`
-        if (url.hostname !== 'github.com' || decodeURIComponent(url.pathname).toLowerCase() !== expected.toLowerCase() || url.search || url.hash) throw new Error('Invalid manifest source')
+        const expected = `/tony9193/pdf-cross-probe/releases/download/v${version}/${asset.name}`.toLowerCase()
+        if (url.hostname !== 'github.com' || decodeURIComponent(url.pathname).toLowerCase() !== expected || url.search || url.hash) throw new Error('Invalid manifest source')
         const envelope = await json(url.href, controller.signal)
-        selected = verifyManifest(envelope, release, options.version, options.publicKey ?? trustKey)
+        selected = verifyManifest(envelope, release, options.version, options.publicKey ?? trustKey, targetInfo)
         const notes = typeof release.body === 'string' && release.body
           ? release.body.slice(0, 8000)
           : (typeof envelope?.manifest?.notes === 'string' ? envelope.manifest.notes.slice(0, 8000) : '')
@@ -320,8 +374,14 @@ function createUpdater(options) {
   function download() {
     if (downloading) return downloading
     if (disposing || !selected || state.phase !== 'available') return Promise.resolve(getStatus())
-    if (!options.packaged || (options.platform ?? process.platform) !== 'win32' || (options.arch ?? process.arch) !== 'x64') {
-      return Promise.resolve(notify({ phase: 'error', message: '此运行方式不支持安装更新，请手动下载便携版' }))
+    let targetInfo
+    try {
+      targetInfo = resolveUpdateTarget({ platform: runtimePlatform, arch: runtimeArch })
+    } catch {
+      targetInfo = null
+    }
+    if (!options.packaged || !targetInfo) {
+      return Promise.resolve(notify({ phase: 'error', message: '此运行方式不支持安装更新，请手动下载对应系统便携包' }))
     }
     const controller = new AbortController(), candidate = selected
     active = controller
@@ -329,11 +389,16 @@ function createUpdater(options) {
     downloading = (async () => {
       let createdWork = null, createdStage = null
       try {
-        const target = await realpath(path.dirname(options.executablePath)), parent = path.dirname(target)
-        if (target === parent || path.basename(options.executablePath) !== 'PDF Cross Probe.exe' || (await lstat(path.dirname(options.executablePath))).isSymbolicLink()) throw new Error('Unsafe portable directory')
+        const { target, parent } = await resolveInstallLayout(options.executablePath, runtimePlatform)
         const userRelative = path.relative(target, options.userData)
         if (!userRelative.startsWith('..') && !path.isAbsolute(userRelative)) throw new Error('Configuration is inside install directory')
-        await access(parent, constants.W_OK)
+        try {
+          await access(parent, constants.W_OK)
+        } catch {
+          const error = new Error('Install parent directory is not writable')
+          error.userMessage = '当前安装目录无写入权限，无法自动覆盖更新；请点击下方按钮手动下载新版'
+          throw error
+        }
         await inspectPendingTransactions(target, parent)
         if (work && !(await pathExists(path.join(work, 'transaction.json')))) {
           if (stage) await rm(stage, { recursive: true, force: true }).catch(() => {})
@@ -341,12 +406,26 @@ function createUpdater(options) {
           stage = null; work = null
         }
         await mkdir(root, { recursive: true })
-        const previousFiles = await loadPreviousFiles(target)
+        const previousFiles = runtimePlatform === 'darwin' ? [] : await loadPreviousFiles(target)
         const archiveSize = candidate.manifest.size
         const expanded = candidate.manifest.files.reduce((total, file) => total + file.size, 0)
-        const localBytes = await measureLocalFiles(target, candidate.manifest.files.map(file => file.path), previousFiles)
+        const localBytes = runtimePlatform === 'darwin'
+          ? 0
+          : await measureLocalFiles(target, candidate.manifest.files.map(file => file.path), previousFiles)
         const margin = 64 * 1024 * 1024
-        const sameVolume = options.sameVolume ?? (path.parse(path.resolve(root)).root.toLowerCase() === path.parse(parent).root.toLowerCase())
+        let sameVolume = options.sameVolume
+        if (sameVolume === undefined) {
+          if (runtimePlatform === 'win32') {
+            sameVolume = path.parse(path.resolve(root)).root.toLowerCase() === path.parse(parent).root.toLowerCase()
+          } else {
+            try {
+              const [rootStat, parentStat] = await Promise.all([stat(root), stat(parent)])
+              sameVolume = rootStat.dev === parentStat.dev
+            } catch {
+              sameVolume = true
+            }
+          }
+        }
         const parentDisk = await statfsFn(parent)
         if (sameVolume) {
           if (parentDisk.bavail * parentDisk.bsize < archiveSize + expanded + localBytes + margin) {
@@ -388,7 +467,7 @@ function createUpdater(options) {
         await pipeline(Readable.fromWeb(response.body), meter, createWriteStream(archive, { flags: 'wx' }), { signal: controller.signal })
         if (received !== candidate.manifest.size || hash.digest('hex') !== candidate.manifest.sha256) throw new Error('Download hash mismatch')
         notify({ phase: 'verifying', received, progress: 100 })
-        await inspectArchive(archive, stage, candidate.manifest.files, controller.signal)
+        await inspectArchive(archive, stage, candidate.manifest.files, controller.signal, runtimePlatform)
         return notify({ phase: 'ready', message: '校验完成，可以重启安装' })
       } catch (error) {
         if (createdStage) await rm(createdStage, { recursive: true, force: true }).catch(() => {})
@@ -407,24 +486,62 @@ function createUpdater(options) {
     notify({ phase: 'installing', message: '正在准备重启安装' })
     try {
       for (const file of selected.manifest.files) {
-        if (await fileHash(path.join(stage, ...file.path.split('/'))) !== file.sha256) throw new Error('Staged update changed')
+        const stagedPath = path.join(stage, ...file.path.split('/'))
+        if (file.link !== undefined) {
+          const actualLink = await readlink(stagedPath)
+          if (actualLink !== file.link || createHash('sha256').update(actualLink, 'utf8').digest('hex') !== file.sha256) {
+            throw new Error('Staged symlink changed')
+          }
+        } else if (await fileHash(stagedPath) !== file.sha256) {
+          throw new Error('Staged update changed')
+        }
       }
-      const target = await realpath(path.dirname(options.executablePath)), token = randomUUID()
-      const previousFiles = await loadPreviousFiles(target)
-      const transaction = { schema: 1, token, version: selected.manifest.version, target, stage,
+      const { target, execRel, helperFile } = await resolveInstallLayout(options.executablePath, runtimePlatform)
+      const token = randomUUID()
+      const previousFiles = runtimePlatform === 'darwin' ? null : await loadPreviousFiles(target)
+      const transaction = { schema: 1, platform: runtimePlatform, token, version: selected.manifest.version, target, stage,
         backup: `${target}.backup-${token}`, failed: `${target}.failed-${token}`,
         oldPid: process.pid, userData: options.userData, files: selected.manifest.files.map(file => file.path),
         ...(previousFiles ? { previousFiles } : {}),
         health: path.join(work, 'healthy.json'), status: path.join(work, 'result.json') }
-      const journal = path.join(work, 'transaction.json'), helper = path.join(work, 'install-update.ps1')
+      const journal = path.join(work, 'transaction.json')
+      const helperSource = options.helperPath ?? path.join(__dirname, helperFile)
+      const helper = path.join(work, helperFile)
       await writeFile(journal, JSON.stringify(transaction), { flag: 'wx' })
-      await copyFile(options.helperPath, helper)
-      await new Promise((resolve, reject) => {
-        const child = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', helper,
-          '-TransactionFile', journal, '-Launch'], { windowsHide: true, stdio: 'ignore', cwd: work })
-        child.once('error', reject)
-        child.once('exit', code => code === 0 ? resolve() : reject(new Error('Unable to launch update helper')))
-      })
+      await copyFile(helperSource, helper)
+      if (runtimePlatform === 'win32') {
+        await new Promise((resolve, reject) => {
+          const child = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', helper,
+            '-TransactionFile', journal, '-Launch'], { windowsHide: true, stdio: 'ignore', cwd: work })
+          child.once('error', reject)
+          child.once('exit', code => code === 0 ? resolve() : reject(new Error('Unable to launch update helper')))
+        })
+      } else {
+        await chmod(helper, 0o700)
+        const envLines = [
+          'TX_SCHEMA=1',
+          `TX_PLATFORM=${shellQuote(runtimePlatform)}`,
+          `TX_TOKEN=${shellQuote(token)}`,
+          `TX_VERSION=${shellQuote(selected.manifest.version)}`,
+          `TX_TARGET=${shellQuote(target)}`,
+          `TX_STAGE=${shellQuote(stage)}`,
+          `TX_BACKUP=${shellQuote(transaction.backup)}`,
+          `TX_FAILED=${shellQuote(transaction.failed)}`,
+          `TX_OLD_PID=${shellQuote(process.pid)}`,
+          `TX_USER_DATA=${shellQuote(options.userData)}`,
+          `TX_HEALTH=${shellQuote(transaction.health)}`,
+          `TX_STATUS=${shellQuote(transaction.status)}`,
+          `TX_EXEC_REL=${shellQuote(execRel)}`,
+        ].join('\n') + '\n'
+        await writeFile(path.join(work, 'transaction.env'), envLines, { flag: 'wx', mode: 0o600 })
+        await writeFile(path.join(work, 'manifest-files.list'), transaction.files.join('\n') + '\n', { flag: 'wx', mode: 0o600 })
+        await writeFile(path.join(work, 'previous-files.list'), (previousFiles ?? []).join('\n') + (previousFiles?.length ? '\n' : ''), { flag: 'wx', mode: 0o600 })
+        await new Promise((resolve, reject) => {
+          const child = spawn('/bin/sh', [helper, '--launch', journal], { stdio: 'ignore', cwd: work })
+          child.once('error', reject)
+          child.once('exit', code => code === 0 ? resolve() : reject(new Error('Unable to launch POSIX update helper')))
+        })
+      }
       await waitForInstaller(work, token)
       options.onInstall?.()
       return getStatus()
@@ -463,11 +580,11 @@ function createUpdater(options) {
     if (relative.startsWith('..') || path.isAbsolute(relative) || path.basename(filename) !== 'healthy.json') return
     try {
       const journal = JSON.parse(await readFile(path.join(path.dirname(filename), 'transaction.json'), 'utf8'))
-      const targetDir = await realpath(path.dirname(options.executablePath))
+      const { target: targetDir } = await resolveInstallLayout(options.executablePath, runtimePlatform)
       if (journal.token !== token || journal.version !== options.version || journal.health !== filename ||
-        await realpath(journal.target) !== targetDir) return
+        !isSameTarget(await realpath(journal.target), targetDir)) return
       await writeFile(filename, JSON.stringify({ token, version: options.version }), { flag: 'wx' })
-      if (Array.isArray(journal.files) && journal.files.every(item => typeof item === 'string')) {
+      if (runtimePlatform !== 'darwin' && Array.isArray(journal.files) && journal.files.every(item => typeof item === 'string')) {
         await writeFile(path.join(root, 'installed-files.json'), JSON.stringify({
           version: options.version, target: targetDir, files: journal.files,
         })).catch(() => {})
@@ -478,4 +595,4 @@ function createUpdater(options) {
   return { getStatus, check, download, install, acknowledge, dispose, cancel: () => { active?.abort(); return getStatus() }, releasePage }
 }
 
-module.exports = { createUpdater, createElectronFetch, allowedURL, fileHash }
+module.exports = { createUpdater, createElectronFetch, allowedURL, fileHash, resolveInstallLayout }

@@ -1,9 +1,11 @@
 const { app, BrowserWindow, dialog, ipcMain, Menu, net, protocol, session, shell, systemPreferences } = require('electron')
 const { execFile } = require('node:child_process')
 const fsPromises = require('node:fs/promises')
+const os = require('node:os')
 const path = require('node:path')
 const { promisify } = require('node:util')
 const { randomUUID } = require('node:crypto')
+const { createMemoryPolicy, sampleSystemMemoryKB } = require('./memory-budget.cjs')
 
 const execFileAsync = promisify(execFile)
 const maxExternalPdfBytes = 512 * 1024 * 1024
@@ -38,6 +40,8 @@ const toolSpecs = new Map([
 const externalOpenQueue = []
 const pendingLaunchDeliveries = new Map()
 let activeExternalOpen = null
+let appReady = false
+const earlyOpenFiles = []
 
 function emptySlots() {
   return [
@@ -202,7 +206,7 @@ async function checkReadablePdf(filePath) {
     if (!stat.isFile()) return { ok: false, error: '无法读取指定 PDF 文件' }
     let limit = maxExternalPdfBytes
     try {
-      const info = process.getSystemMemoryInfo?.()
+      const info = await sampleSystemMemoryKB()
       if (info?.free > 0) limit = Math.min(limit, Math.max(64 * 1024 * 1024, Math.floor((info.free * 1024) / 4)))
     } catch {}
     if (stat.size > limit) return { ok: false, error: 'PDF 文件过大，超出可安全加载的内存上限' }
@@ -262,25 +266,94 @@ function launchCommandPrefix() {
   return `"${process.execPath}" "${path.resolve(app.getAppPath())}"`
 }
 
+function desktopQuote(arg) {
+  return `"${String(arg).replace(/[\\"$`]/g, '\\$&')}"`
+}
+
+function linuxDesktopExecPrefix() {
+  if (app.isPackaged) return desktopQuote(process.execPath)
+  return `${desktopQuote(process.execPath)} ${desktopQuote(path.resolve(app.getAppPath()))}`
+}
+
+function linuxDesktopFilePath() {
+  const dataHome = process.env.XDG_DATA_HOME && path.isAbsolute(process.env.XDG_DATA_HOME)
+    ? process.env.XDG_DATA_HOME
+    : path.join(os.homedir(), '.local', 'share')
+  return path.join(dataHome, 'applications', 'pdf-cross-probe.desktop')
+}
+
 async function queryShellIntegration() {
-  if (process.platform !== 'win32') return { supported: false, enabled: false, executablePath: process.execPath }
+  const platform = process.platform
+  if (platform !== 'win32' && platform !== 'linux') {
+    return { supported: false, enabled: false, executablePath: process.execPath, platform }
+  }
   if (process.env.PDF_CROSS_PROBE_MOCK_REGISTRY === '1') {
-    return { supported: true, enabled: globalThis.__mockShellEnabled === true, executablePath: process.execPath }
+    return { supported: true, enabled: globalThis.__mockShellEnabled === true, executablePath: process.execPath, platform }
+  }
+  if (platform === 'linux') {
+    try {
+      const content = await fsPromises.readFile(linuxDesktopFilePath(), 'utf8')
+      const enabled = content.includes(linuxDesktopExecPrefix())
+      return { supported: true, enabled, executablePath: process.execPath, platform }
+    } catch {
+      return { supported: true, enabled: false, executablePath: process.execPath, platform }
+    }
   }
   try {
     const { stdout } = await execFileAsync('reg.exe', ['query', `HKCU\\Software\\Classes\\${progId}\\shell\\open\\command`, '/ve'], { windowsHide: true })
     const enabled = stdout.toLowerCase().includes(launchCommandPrefix().toLowerCase())
-    return { supported: true, enabled, executablePath: process.execPath }
+    return { supported: true, enabled, executablePath: process.execPath, platform }
   } catch {
-    return { supported: true, enabled: false, executablePath: process.execPath }
+    return { supported: true, enabled: false, executablePath: process.execPath, platform }
   }
 }
 
 async function updateShellIntegration(enabled) {
-  if (process.platform !== 'win32') return { supported: false, enabled: false, executablePath: process.execPath }
+  const platform = process.platform
+  if (platform !== 'win32' && platform !== 'linux') {
+    return { supported: false, enabled: false, executablePath: process.execPath, platform }
+  }
   if (process.env.PDF_CROSS_PROBE_MOCK_REGISTRY === '1') {
     globalThis.__mockShellEnabled = Boolean(enabled)
-    return { supported: true, enabled: globalThis.__mockShellEnabled, executablePath: process.execPath }
+    return { supported: true, enabled: globalThis.__mockShellEnabled, executablePath: process.execPath, platform }
+  }
+  if (platform === 'linux') {
+    const desktopFile = linuxDesktopFilePath()
+    const appsDir = path.dirname(desktopFile)
+    if (enabled) {
+      const execPrefix = linuxDesktopExecPrefix()
+      const entry = [
+        '[Desktop Entry]',
+        'Type=Application',
+        'Version=1.0',
+        'Name=PDF Cross Probe',
+        'Name[zh_CN]=PDF 联动查看器',
+        'Comment=Offline linked PDF viewer for hardware schematic and PCB review',
+        'Comment[zh_CN]=离线双栏原理图与 PCB 位号联动查看器',
+        `Exec=${execPrefix} %f`,
+        'Terminal=false',
+        'Categories=Development;Engineering;Viewer;',
+        'MimeType=application/pdf;',
+        'Actions=OpenA;OpenB;',
+        '',
+        '[Desktop Action OpenA]',
+        'Name=Open as Drawing A',
+        'Name[zh_CN]=作为 A 图打开',
+        `Exec=${execPrefix} --slot=0 %f`,
+        '',
+        '[Desktop Action OpenB]',
+        'Name=Open as Drawing B',
+        'Name[zh_CN]=作为 B 图打开',
+        `Exec=${execPrefix} --slot=1 %f`,
+        '',
+      ].join('\n')
+      await fsPromises.mkdir(appsDir, { recursive: true })
+      await fsPromises.writeFile(desktopFile, entry, { mode: 0o644 })
+    } else {
+      await fsPromises.rm(desktopFile, { force: true })
+    }
+    await execFileAsync('update-desktop-database', [appsDir]).catch(() => {})
+    return queryShellIntegration()
   }
   const cmdPrefix = launchCommandPrefix()
   const exeName = path.basename(process.execPath)
@@ -339,7 +412,7 @@ function viewerUrl(value) {
 }
 
 function secureWindow(window) {
-  window.setMenu(null)
+  if (process.platform !== 'darwin') window.setMenu(null)
   window.webContents.on('will-navigate', (event, url) => { if (!viewerUrl(url)) event.preventDefault() })
   window.webContents.on('will-attach-webview', event => event.preventDefault())
   window.webContents.on('context-menu', (_event, params) => {
@@ -376,6 +449,16 @@ app.on('second-instance', (_event, commandLine, workingDirectory) => {
   const args = commandLine.slice(app.isPackaged ? 1 : 2)
   if (!parseLaunchArgv(args, workingDirectory).files.length) createMainWindow()
   else void enqueueLaunchFiles(args, workingDirectory || process.cwd()).catch(() => {})
+})
+
+app.on('open-file', (event, filePath) => {
+  event.preventDefault()
+  if (!filePath || typeof filePath !== 'string' || closing || updater?.getStatus().phase === 'installing') return
+  if (!appReady) {
+    earlyOpenFiles.push(filePath)
+    return
+  }
+  void enqueueLaunchFiles([filePath], process.cwd()).catch(() => {})
 })
 
 function handleViewerIPC(name, callback) {
@@ -567,14 +650,19 @@ handleViewerIPC('desktop:resolve-external-open', async (owner, event, decision) 
   return { ok: true }
 })
 handleViewerIPC('desktop:get-shell-status', () => queryShellIntegration())
-const updateMemoryBudget = require('./memory-budget.cjs').createMemoryPolicy()
+const updateMemoryBudget = createMemoryPolicy()
 let sampledAt = -Infinity, cachePixels = null
-handleViewerIPC('desktop:cache-budget', () => {
-  if (process.platform !== 'win32') return null
+handleViewerIPC('desktop:cache-budget', async () => {
+  if (process.platform !== 'win32' && process.platform !== 'linux') return null
   if (performance.now() - sampledAt >= 4000) {
     sampledAt = performance.now()
-    try { cachePixels = updateMemoryBudget(process.getSystemMemoryInfo()) }
-    catch (error) { cachePixels = null; console.warn('Cannot sample PDF cache budget:', error.message) }
+    try {
+      const sample = await sampleSystemMemoryKB()
+      cachePixels = sample ? updateMemoryBudget(sample) : null
+    } catch (error) {
+      cachePixels = null
+      console.warn('Cannot sample PDF cache budget:', error.message)
+    }
   }
   return cachePixels === null ? null : Math.floor(cachePixels / Math.max(1, windowOwners.size))
 })
@@ -667,14 +755,20 @@ ipcMain.handle('desktop:accent-color', event => {
   verifyViewerOrToolSender(event)
   return readSystemAccentColor()
 })
+function broadcastAccentColor(hintColor) {
+  const normalized = normalizeSystemAccentHex(hintColor) ?? readSystemAccentColor()
+  if (!normalized) return
+  for (const win of BrowserWindow.getAllWindows()) {
+    if (!win.isDestroyed()) win.webContents.send('desktop:accent-color-changed', normalized)
+  }
+}
 if (typeof systemPreferences?.on === 'function') {
-  systemPreferences.on('accent-color-changed', (_event, newColor) => {
-    const normalized = normalizeSystemAccentHex(newColor) ?? readSystemAccentColor()
-    if (!normalized) return
-    for (const win of BrowserWindow.getAllWindows()) {
-      if (!win.isDestroyed()) win.webContents.send('desktop:accent-color-changed', normalized)
-    }
-  })
+  systemPreferences.on('accent-color-changed', (_event, newColor) => broadcastAccentColor(newColor))
+}
+if (process.platform === 'darwin' && typeof systemPreferences?.subscribeNotification === 'function') {
+  try {
+    systemPreferences.subscribeNotification('AppleColorPreferencesChangedNotification', () => broadcastAccentColor())
+  } catch {}
 }
 
 ipcMain.handle('desktop:open-tool-window', (event, toolId) => {
@@ -770,6 +864,13 @@ function createMainWindow(options = {}) {
 
 app.whenReady().then(async () => {
   if (!gotSingleInstanceLock) return
+  if (process.platform === 'darwin') {
+    Menu.setApplicationMenu(Menu.buildFromTemplate([
+      { role: 'appMenu' },
+      { role: 'editMenu' },
+      { role: 'windowMenu' },
+    ]))
+  }
   const root = path.join(app.getAppPath(), 'dist')
   protocol.handle('app', async request => {
     try {
@@ -798,8 +899,9 @@ app.whenReady().then(async () => {
   })
   const { createUpdater, createElectronFetch } = require(app.isPackaged ? path.join(app.getAppPath(), 'dist/desktop/updater.cjs') : './updater.cjs')
   const updateSession = session.fromPartition('updates')
+  const helperFile = process.platform === 'win32' ? 'install-update.ps1' : 'install-update.sh'
   updater = createUpdater({ version: app.getVersion(), userData: app.getPath('userData'), executablePath: process.execPath,
-    packaged: app.isPackaged, helperPath: path.join(__dirname, 'install-update.ps1'),
+    packaged: app.isPackaged, helperPath: path.join(__dirname, helperFile),
     fetch: createElectronFetch(net, updateSession),
     onStatus: status => {
       for (const window of BrowserWindow.getAllWindows()) {
@@ -809,11 +911,17 @@ app.whenReady().then(async () => {
       }
     },
     onInstall: () => setImmediate(() => app.quit()) })
-  const startupArgs = process.argv.slice(app.isPackaged ? 1 : 2)
+  const startupArgs = [...process.argv.slice(app.isPackaged ? 1 : 2), ...earlyOpenFiles.splice(0)]
+  appReady = true
   const hasStartupFiles = parseLaunchArgv(startupArgs, process.cwd()).files.length > 0
   const window = createMainWindow({ initialColdStart: hasStartupFiles })
   await enqueueLaunchFiles(startupArgs, process.cwd(), window)
 }).catch(error => { if (!closing) { console.error(error); dialog.showErrorBox('PDF Cross Probe', String(error)) } app.quit() })
+
+app.on('activate', () => {
+  if (!appReady || closing || updater?.getStatus().phase === 'installing') return
+  if (mainWindows.size === 0) createMainWindow()
+})
 
 app.on('before-quit', event => {
   const alreadyClosing = closing

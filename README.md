@@ -42,7 +42,8 @@ A 100% **local, offline** dual-pane PDF.js viewer for hardware schematic & PCB r
 - **临时讲解画笔**：点击顶部栏「画笔」可在 A / B 图纸上自由圈画，支持选色、细/中/粗线宽、「橡皮」点击或拖动整笔擦除与「撤销」；按 `Esc` 返回阅读不隐藏笔迹。笔迹按 PDF 页面坐标绘制，随缩放、旋转、翻页及拆合 B 窗口保留，不修改或导出原 PDF。
 - **独立双屏窗口与多工作区隔离**：点击「双屏窗口」可将 B 面板分离至独立桌面窗口拖到副屏；「新建窗口」或从资源管理器打开外部 PDF 时可创建或选择独立 A/B 工作区，支持一键注册 Windows 右键菜单（无需管理员权限），替换已有图纸前会显示原文件名确认。
 - **三种阅读模式与精细渲染**：支持单页按钮翻页、多页连续滚动（混合页面尺寸虚拟化与跨页选字复制）及滚轮边界翻页；`Ctrl + 滚轮` 围绕鼠标指针精确缩放（`10% ~ 3200%`），支持 `90°` 旋转（`R`）、A/B 面板互换、分隔条拖到底平滑收起，以及 Windows 剩余内存自适应栅格缓存预算。
-- **多风格主题与明暗双色阶**：设置弹窗支持将「浅色清爽 / 暗黑 CAD / 跟随系统」与 **7 套经典界面风格**自由组合——包括**经典工程**、**Windows 11（Fluent 2）**、**macOS 极简（Sonoma）**、**Material You（动态跟随 Windows 系统主题色）**、**Catppuccin（Latte / Mocha）**、**Nord 极地**及**护眼暖纸（Solarized）**，带实时缩略预览并同步至双屏 B 窗口与独立小工具窗口。
+- **全平台与多架构原生支持**：统一适配 **Windows（x64 / ARM64）**、**macOS（Apple Silicon `arm64` / Intel `x64`）** 与 **Linux（x64 / ARM64）**，内置跨平台菜单快捷键（`⌘` / `Ctrl`）、macOS 访达 `open-file` 与程序坞拖放打开、Windows 右键菜单注册与 Linux XDG `.desktop` 免 root 桌面关联、Windows / macOS 系统主题强调色实时同步（Material You 动态取色）、Linux `/proc/meminfo` 与 Windows 剩余内存自适应栅格缓存预算，以及按系统与架构绑定的 Ed25519 签名更新机制。
+- **多风格主题与明暗双色阶**：设置弹窗支持将「浅色清爽 / 暗黑 CAD / 跟随系统」与 **7 套经典界面风格**自由组合——包括**经典工程**、**Windows 11（Fluent 2）**、**macOS 极简（Sonoma）**、**Material You（动态跟随 Windows / macOS 系统主题色）**、**Catppuccin（Latte / Mocha）**、**Nord 极地**及**护眼暖纸（Solarized）**，带实时缩略预览并同步至双屏 B 窗口与独立小工具窗口。
 - **加密 PDF 支持**：支持标准 RC4、AES-128、AES-256 密码 PDF，密码仅存当前会话内存，不写入配置、URL 或日志。
 - **右上角「工程小工具」独立窗口工具箱**（纯本机离线、不占用 PDF 缓存、不干扰外部 PDF 工作区选择）：
   - **BOM 双文件比对工具**：零依赖解析 `.xlsx / .xlsm / .csv / .tsv`（兼容 UTF-8 / GBK），支持内部 PLM 模板 × CAD 导出跨格式比对（行差异、位号归属、主料用量三维核对），支持导出差异 CSV、一键生成结构化 ECN 变更摘要，以及点击位号一键回跳原 PDF 窗口定位。
@@ -52,20 +53,26 @@ A 100% **local, offline** dual-pane PDF.js viewer for hardware schematic & PCB r
   - **贴片阻容丝印解码 & RC 滤波速算**：EIA-96 精密代码、3/4 位及小数点丝印双向互查、电容编码换算，以及一阶 RC 截止频率 `fc` 与延时计算。
   - **I2C 上拉 / LED 限流 / LDO 热阻温升速算**：NXP UM10204 I2C 上拉阻值区间、50% 功率降额 LED 限流电阻封装选型与常用封装热阻结温 `Tj` 估算。
 
-### 快速运行（Windows 便携版）
+### 快速运行（多系统便携版）
 
-1. 前往 [Releases](https://github.com/Tony9193/pdf-cross-probe/releases/latest) 下载 `PDF-Cross-Probe-1.2.2-win-x64.zip` 并**完整解压整个文件夹**。
-2. 双击 `PDF Cross Probe.exe` 或 `Start.cmd` 即可运行（请勿只单独复制 EXE）。
-3. 无需安装 Python、Node.js、WebView2，也无需联网。本程序未包含 Windows 代码签名证书，如系统或安全策略提示，请按规范放行，切勿关闭安全软件。
-4. **升级提示**：`v1.1.3` 及以上版本可直接在「设置 → 检查更新」在线升级；`v1.1.2` 及更早版本请先手动下载解压一次。更新包签名（`update-manifest.json`）用于完整性校验，不等同于 Windows 代码签名。
+1. 前往 [Releases](https://github.com/Tony9193/pdf-cross-probe/releases/latest) 按系统与架构选择对应发行包：
+   - **Windows（x64 / ARM64）**：下载 `PDF-Cross-Probe-1.2.3-win-x64.zip`（或 `win-arm64.zip`），**完整解压整个文件夹**后双击 `PDF Cross Probe.exe` 或 `Start.cmd`（请勿只单独复制 EXE）。
+   - **macOS（Apple Silicon / Intel）**：下载 `PDF-Cross-Probe-1.2.3-mac-arm64.dmg` / `.zip`（或 `mac-x64`），将 `PDF Cross Probe.app` 拖入「应用程序」目录运行。
+   - **Linux（x64 / ARM64）**：下载 `PDF-Cross-Probe-1.2.3-linux-x64.tar.gz` / `.zip`（或 `linux-arm64`），解压后运行 `./Start.sh` 或 `./pdf-cross-probe`。
+2. 无需安装 Python、Node.js、WebView2，也无需联网。本程序未包含商业代码签名证书（Windows Authenticode / Apple Developer ID），如系统或终端安全策略提示，请按规范确认放行，切勿关闭安全软件。
+3. **升级提示**：`v1.1.3` 及以上版本可直接在「设置 → 检查更新」在线升级；`v1.1.2` 及更早版本请先手动下载解压一次。更新包签名（`update-manifest.json` / `update-manifest-<os>-<arch>.json`）用于完整性校验，不等同于操作系统代码签名。
 
-### 开发与构建
+### 开发与多平台构建
 
 ```powershell
-npm.cmd install
-npm.cmd run dev -- --host 127.0.0.1   # 浏览器开发模式
-npm.cmd run desktop                   # 启动桌面版源码模式
-npm.cmd run package:win               # 构建 Windows x64 便携目录与 ZIP
+npm install
+npm run dev -- --host 127.0.0.1   # 浏览器开发模式
+npm run desktop                   # 启动桌面版源码模式
+npm run package:current           # 构建当前系统与架构便携包（本机离线优先）
+npm run package:win               # 构建 Windows x64 便携目录与 ZIP
+npm run package:win:all           # 构建 Windows x64 + ARM64
+npm run package:mac               # 在 macOS 上构建 Apple Silicon + Intel (ZIP + DMG)
+npm run package:linux             # 构建 Linux x64 + ARM64 (ZIP + tar.gz)
 ```
 
 ---
@@ -78,16 +85,21 @@ npm.cmd run package:win               # 构建 Windows x64 便携目录与 ZIP
 
 ## Run
 
-For Windows users, extract `release/1.2.2/PDF-Cross-Probe-1.2.2-win-x64.zip`, or copy the complete `release/1.2.2/win-unpacked` directory. Double-click `PDF Cross Probe.exe` or `Start.cmd`. The EXE needs its companion files; do not copy it alone. Python, Node.js, WebView2, a local server and an internet connection are not required for viewing. This build has no Windows code-signing certificate and may require approval under Windows or company security policy; do not disable security software. Chinese usage instructions are included in `README.txt`. Versioned output keeps an already-running older release untouched.
+Portable builds support **Windows (`x64` / `arm64`)**, **macOS (`arm64` Apple Silicon / `x64` Intel)**, and **Linux (`x64` / `arm64`)**:
+- **Windows**: Extract `release/1.2.3/PDF-Cross-Probe-1.2.3-win-x64.zip` (or `win-arm64.zip`), or copy the complete unpacked directory. Double-click `PDF Cross Probe.exe` or `Start.cmd`. Do not copy the EXE alone.
+- **macOS**: Open `PDF-Cross-Probe-1.2.3-mac-arm64.dmg` (or extract the `.zip`) and move `PDF Cross Probe.app` to `Applications`.
+- **Linux**: Extract `PDF-Cross-Probe-1.2.3-linux-x64.tar.gz` (or `.zip` / `linux-arm64`) and launch `./Start.sh` or `./pdf-cross-probe`.
+
+Python, Node.js, WebView2, a local server and an internet connection are not required for viewing. Builds are distributed without commercial OS code-signing certificates (Windows Authenticode / Apple Developer ID) and may require approval under OS or company security policy; do not disable security software. Chinese usage instructions are included in `README.txt`. Versioned output keeps an already-running older release untouched.
 
 Development requires Node.js and npm:
 
 ```powershell
-npm.cmd install
-npm.cmd run dev -- --host 127.0.0.1
+npm install
+npm run dev -- --host 127.0.0.1
 ```
 
-Use the URL printed by Vite for browser development. An occupied port causes Vite to select another port. To launch the desktop app from source, use `npm.cmd run desktop`. To rebuild the portable Windows folder and ZIP, use `npm.cmd run package:win`.
+Use the URL printed by Vite for browser development. An occupied port causes Vite to select another port. To launch the desktop app from source, use `npm run desktop`. To build a portable package for your current OS/arch, use `npm run package:current` (or `npm.cmd run package:win`, `npm run package:mac`, `npm run package:linux`; a multi-platform GitHub Actions matrix workflow is also included in `.github/workflows/multi-platform-build.yml`).
 
 The desktop app serves bundled assets through a restricted `app://viewer` protocol, keeps Node.js disabled in sandboxed viewer windows, and blocks renderer network requests and arbitrary navigation. Launching the application again without file arguments or using New Window opens an independent blank workspace. Opening PDFs externally from Windows Explorer or the command line prompts to create a new independent A/B workspace or place the file into an existing workspace's A or B pane, with confirmation displaying the original filename before replacing an occupied pane. Multiple independent workspaces (such as two windows holding four unrelated PDFs) keep keywords, highlights, zoom and navigation isolated per workspace. Closing a main window closes only its linked B window; the last window exits the app. Documents are not restored after exit.
 

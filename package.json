@@ -1,7 +1,7 @@
 {
   "name": "bom-compare",
   "private": true,
-  "version": "1.2.2",
+  "version": "1.2.3",
   "description": "Offline linked PDF viewer for hardware schematic and reference-designator review",
   "type": "module",
   "main": "electron/main.cjs",
@@ -17,16 +17,23 @@
     "test:privacy": "node --test tests/public-source.test.mjs",
     "export:public": "node scripts/export-public.mjs",
     "audit:release": "node scripts/audit-distribution.mjs",
-    "package:win": "npm run build && electron-builder --win zip --x64",
-    "postpackage:win": "npm run audit:release && node scripts/sign-release.mjs"
+    "package:current": "node scripts/package.mjs --current",
+    "package:win": "node scripts/package.mjs --win zip --x64",
+    "package:win:arm64": "node scripts/package.mjs --win zip --arm64",
+    "package:win:all": "node scripts/package.mjs --win zip --x64 --arm64",
+    "package:mac": "node scripts/package.mjs --mac --arm64 --x64",
+    "package:mac:arm64": "node scripts/package.mjs --mac --arm64",
+    "package:mac:x64": "node scripts/package.mjs --mac --x64",
+    "package:linux": "node scripts/package.mjs --linux --x64 --arm64",
+    "package:linux:x64": "node scripts/package.mjs --linux --x64",
+    "package:linux:arm64": "node scripts/package.mjs --linux --arm64"
   },
   "build": {
     "appId": "local.pdf.crossprobe",
     "productName": "PDF Cross Probe",
-    "artifactName": "PDF-Cross-Probe-${version}-win-${arch}.${ext}",
-    "electronDist": "node_modules/electron/dist",
+    "artifactName": "PDF-Cross-Probe-${version}-${os}-${arch}.${ext}",
     "directories": {
-      "output": "release/1.2.2"
+      "output": "release/1.2.3"
     },
     "files": [
       "dist/**/*",
@@ -36,31 +43,100 @@
     ],
     "asar": true,
     "npmRebuild": false,
-    "extraFiles": [
+    "fileAssociations": [
       {
-        "from": "portable",
-        "to": ".",
-        "filter": [
-          "README.txt",
-          "Start.cmd"
-        ]
-      },
-      {
-        "from": "node_modules/pdfjs-dist/LICENSE",
-        "to": "PDFJS-LICENSE.txt"
-      },
-      {
-        "from": "node_modules/yauzl/LICENSE",
-        "to": "YAUZL-LICENSE.txt"
-      },
-      {
-        "from": "node_modules/pend/LICENSE",
-        "to": "PEND-LICENSE.txt"
+        "ext": "pdf",
+        "name": "PDF Document",
+        "description": "PDF Cross Probe Document",
+        "role": "Viewer",
+        "mimeType": "application/pdf"
       }
     ],
     "win": {
-      "target": "zip",
-      "signAndEditExecutable": false
+      "target": [
+        "zip"
+      ],
+      "signAndEditExecutable": false,
+      "extraFiles": [
+        {
+          "from": "portable",
+          "to": ".",
+          "filter": [
+            "README.txt",
+            "Start.cmd"
+          ]
+        },
+        {
+          "from": "node_modules/pdfjs-dist/LICENSE",
+          "to": "PDFJS-LICENSE.txt"
+        },
+        {
+          "from": "node_modules/yauzl/LICENSE",
+          "to": "YAUZL-LICENSE.txt"
+        },
+        {
+          "from": "node_modules/pend/LICENSE",
+          "to": "PEND-LICENSE.txt"
+        }
+      ]
+    },
+    "mac": {
+      "category": "public.app-category.developer-tools",
+      "target": [
+        "zip",
+        "dmg"
+      ],
+      "extraResources": [
+        {
+          "from": "portable",
+          "to": ".",
+          "filter": [
+            "README.txt"
+          ]
+        },
+        {
+          "from": "node_modules/pdfjs-dist/LICENSE",
+          "to": "PDFJS-LICENSE.txt"
+        },
+        {
+          "from": "node_modules/yauzl/LICENSE",
+          "to": "YAUZL-LICENSE.txt"
+        },
+        {
+          "from": "node_modules/pend/LICENSE",
+          "to": "PEND-LICENSE.txt"
+        }
+      ]
+    },
+    "linux": {
+      "executableName": "pdf-cross-probe",
+      "category": "Development;Engineering;",
+      "target": [
+        "zip",
+        "tar.gz"
+      ],
+      "extraFiles": [
+        {
+          "from": "portable",
+          "to": ".",
+          "filter": [
+            "README.txt",
+            "Start.sh"
+          ]
+        },
+        {
+          "from": "node_modules/pdfjs-dist/LICENSE",
+          "to": "PDFJS-LICENSE.txt"
+        },
+        {
+          "from": "node_modules/yauzl/LICENSE",
+          "to": "YAUZL-LICENSE.txt"
+        },
+        {
+          "from": "node_modules/pend/LICENSE",
+          "to": "PEND-LICENSE.txt"
+        }
+      ]
     }
   },
   "dependencies": {

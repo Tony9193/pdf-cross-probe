@@ -2,6 +2,7 @@ const { contextBridge, ipcRenderer } = require('electron')
 
 contextBridge.exposeInMainWorld('pdfCrossProbeDesktop', {
   isDesktop: true,
+  isAutomatedTest: process.env.PDF_CROSS_PROBE_MOCK_REGISTRY === '1',
   getCacheBudget: () => ipcRenderer.invoke('desktop:cache-budget'),
   openNewWindow: () => ipcRenderer.invoke('desktop:new-window'),
   getUpdateStatus: () => ipcRenderer.invoke('desktop:update-status'),

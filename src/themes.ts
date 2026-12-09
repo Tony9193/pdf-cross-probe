@@ -48,7 +48,7 @@ export const THEME_STYLES: readonly ThemeStyleDefinition[] = [
     id: 'material_you',
     name: 'Material You',
     badge: '动态取色',
-    description: '跟随 Windows 系统主题色，全胶囊按钮与大圆角',
+    description: '动态跟随系统主题色，全胶囊按钮与大圆角',
     swatches: {
       light: { bg: '#fef7ff', surface: '#f3edf7', accent: '#6750a4', border: '#d8d0e2' },
       dark: { bg: '#141218', surface: '#211f26', accent: '#d0bcff', border: '#49454f' },

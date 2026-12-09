@@ -154,12 +154,13 @@ type DesktopBridge = {
   getExternalOpenRequest: () => Promise<ExternalOpenRequest | null>
   resolveExternalOpen: (decision: ExternalOpenDecision) => Promise<ExternalOpenResult>
   onExternalOpenRequest: (callback: (request: ExternalOpenRequest | null) => void) => () => void
-  getShellStatus: () => Promise<{ supported: boolean; enabled: boolean; executablePath: string }>
-  setShellIntegration: (enabled: boolean) => Promise<{ supported: boolean; enabled: boolean; executablePath: string }>
+  getShellStatus: () => Promise<{ supported: boolean; enabled: boolean; executablePath: string; platform?: string }>
+  setShellIntegration: (enabled: boolean) => Promise<{ supported: boolean; enabled: boolean; executablePath: string; platform?: string }>
   openToolWindow?: (toolId: string) => Promise<{ ok: boolean } | void>
   focusSession?: (sessionId?: string) => Promise<{ ok: boolean }>
   getAccentColor?: () => Promise<string | null>
   onAccentColorChange?: (callback: (color: string) => void) => () => void
+  isAutomatedTest?: boolean
 }
 declare global {
   interface Window { pdfCrossProbeDesktop?: DesktopBridge }
@@ -219,7 +220,7 @@ function App() {
     if (detached) return false
     const params = new URLSearchParams(location.search)
     if (params.get('guide') === '1') return !settings.guideCompleted
-    return !settings.guideCompleted && !navigator.webdriver
+    return !settings.guideCompleted && !navigator.webdriver && !window.pdfCrossProbeDesktop?.isAutomatedTest
   })
   const [guideHoverChoice, setGuideHoverChoice] = useState(() => settings.annotationHoverPreview)
   const [guideRect, setGuideRect] = useState<{ left: number; top: number; width: number; height: number } | null>(null)
@@ -228,7 +229,9 @@ function App() {
   const sessionIdRef = useRef('')
   const [updateOpen, setUpdateOpen] = useState(false)
   const [updateStatus, setUpdateStatus] = useState<UpdateStatus>({ phase: 'idle', currentVersion: packageInfo.version })
-  const [shellStatus, setShellStatus] = useState<{ supported: boolean; enabled: boolean; executablePath: string } | null>(null)
+  const [shellStatus, setShellStatus] = useState<{ supported: boolean; enabled: boolean; executablePath: string; platform?: string } | null>(null)
+  const isApplePlatform = useMemo(() => /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent), [])
+  const modKeyLabel = isApplePlatform ? '⌘' : 'Ctrl'
   const [shellBusy, setShellBusy] = useState(false)
   const [shellError, setShellError] = useState('')
   const [externalRequest, setExternalRequest] = useState<ExternalOpenRequest | null>(null)
@@ -364,7 +367,7 @@ function App() {
   }, [])
 
   useLayoutEffect(() => {
-    if (!guideOpen) { setGuideRect(null); return }
+    if (!guideOpen || externalRequest) { setGuideRect(null); return }
     const measure = () => {
       const target = (
         document.querySelector<HTMLElement>('[data-slot="0"] .annot-mode-btn') ??
@@ -379,7 +382,7 @@ function App() {
     const raf = requestAnimationFrame(measure)
     window.addEventListener('resize', measure)
     return () => { cancelAnimationFrame(raf); window.removeEventListener('resize', measure) }
-  }, [guideOpen, sidebarCollapsed, swapped, vertical, collapsedPane])
+  }, [guideOpen, externalRequest, sidebarCollapsed, swapped, vertical, collapsedPane])
 
   useEffect(() => {
     if (!toolboxOpen) return
@@ -1125,7 +1128,7 @@ function App() {
         return
       }
       if (event.key === 'Escape') {
-        if (guideOpen) { event.preventDefault(); completeGuide(guideHoverChoice); return }
+        if (guideOpen && !externalRequestRef.current) { event.preventDefault(); completeGuide(guideHoverChoice); return }
         if (toolboxOpen) { event.preventDefault(); setToolboxOpen(false); return }
         if (updateOpen) { event.preventDefault(); setUpdateOpen(false); return }
         if (settingsOpen) { event.preventDefault(); setSettingsOpen(false); return }
@@ -1381,7 +1384,7 @@ function App() {
   return <main className="app-shell">
     <header className="app-header">
       <div className="brand">
-        <button className="icon-button sidebar-toggle" title={sidebarCollapsed ? '展开搜索栏 (Ctrl+F)' : '收起搜索栏'} aria-label={sidebarCollapsed ? '展开搜索栏' : '收起搜索栏'} aria-pressed={!sidebarCollapsed} onClick={() => setSidebarCollapsed(value => !value)}>
+        <button className="icon-button sidebar-toggle" title={sidebarCollapsed ? `展开搜索栏 (${modKeyLabel}+F)` : '收起搜索栏'} aria-label={sidebarCollapsed ? '展开搜索栏' : '收起搜索栏'} aria-pressed={!sidebarCollapsed} onClick={() => setSidebarCollapsed(value => !value)}>
           {sidebarCollapsed ? <PanelLeftOpen size={18} /> : <PanelLeftClose size={18} />}
         </button>
         <div className="brand-badge"><PanelsTopLeft size={19} /></div>
@@ -1500,7 +1503,7 @@ function App() {
           </div>
         })}
       </section>)}</div>
-      <footer className="sidebar-footer"><span>PDF.js · {import.meta.env.DEV ? '开发验证版' : '离线引擎'}</span><span>Ctrl+F 搜索 · F3 跳处</span></footer>
+      <footer className="sidebar-footer"><span>PDF.js · {import.meta.env.DEV ? '开发验证版' : '离线引擎'}</span><span>{modKeyLabel}+F 搜索 · F3 跳处</span></footer>
     </aside>
     <div ref={panesRef} className={`panes ${stacked ? 'vertical' : ''} ${visibleSlots.length === 1 ? 'single' : ''} ${panesAnimated ? 'panes-animated' : ''}`}
       style={visibleSlots.length === 2 ? (stacked
@@ -1574,7 +1577,7 @@ function App() {
               {THEME_STYLES.map(styleDef => {
                 const swatch = getThemeStyleSwatch(styleDef, resolvedTheme, systemAccent)
                 const active = settings.themeStyle === styleDef.id
-                const badgeText = styleDef.id === 'material_you' && systemAccent ? '跟随 Windows' : styleDef.badge
+                const badgeText = styleDef.id === 'material_you' && systemAccent ? '跟随系统色' : styleDef.badge
                 return (
                   <button key={styleDef.id} type="button" role="radio" aria-checked={active}
                     className={`style-card ${active ? 'is-active' : ''}`}
@@ -1658,14 +1661,16 @@ function App() {
             </label>
           </section>
           <section className="setting-section">
-            <h3>外部打开与系统右键集成</h3>
+            <h3>外部打开与系统集成</h3>
             <div className="setting-row">
-              <div><strong>从资源管理器打开 PDF 时每次选择工作区</strong><span>可选新建独立 A/B 工作区，或放入已有工作区的 A/B；若目标已有图纸，会先显示原文件名并确认替换</span></div>
+              <div><strong>从资源管理器打开 PDF 时每次选择工作区</strong><span>跨平台支持 Windows / macOS / Linux：可选新建独立 A/B 工作区，或放入已有工作区的 A/B；若目标已有图纸，会先显示原文件名并确认替换</span></div>
             </div>
             {shellStatus?.supported && <div className="shell-integration-card">
               <div className="shell-info">
-                <strong><ExternalLink size={15} />Windows 右键菜单与「打开方式」关联</strong>
-                <span>无需管理员权限，一键注册到当前用户的 PDF 右键菜单（支持直接打开 / 作为 A 图打开 / 作为 B 图打开）及系统「打开方式」列表。</span>
+                <strong><ExternalLink size={15} />{shellStatus.platform === 'linux' ? 'Linux 桌面入口与「打开方式」关联 (XDG)' : 'Windows 右键菜单与「打开方式」关联'}</strong>
+                <span>{shellStatus.platform === 'linux'
+                  ? '无需 root 权限，一键写入当前用户的 XDG 桌面关联（支持直接打开 / 作为 A 图打开 / 作为 B 图打开及系统「打开方式」列表）。'
+                  : '无需管理员权限，一键注册到当前用户的 PDF 右键菜单（支持直接打开 / 作为 A 图打开 / 作为 B 图打开）及系统「打开方式」列表。'}</span>
               </div>
               <div className="shell-actions">
                 <span className={`shell-status-badge ${shellStatus.enabled ? 'is-enabled' : ''}`}>
@@ -1677,6 +1682,9 @@ function App() {
                 </button>
               </div>
               {shellError && <div role="alert" className="error">{shellError}</div>}
+            </div>}
+            {shellStatus && !shellStatus.supported && shellStatus.platform === 'darwin' && <div className="setting-row">
+              <div><strong>macOS 访达（Finder）与程序坞集成</strong><span>将应用放入「应用程序」目录后，系统会自动识别 PDF「打开方式」，也支持直接将 PDF 拖到程序坞图标打开</span></div>
             </div>}
           </section>
           <section className="setting-section shortcut-section">
@@ -1691,10 +1699,10 @@ function App() {
             </>}
             <h3>全局快捷键</h3>
             <div className="shortcut-grid">
-              <div><kbd>Ctrl + F</kbd><span>聚焦关键词搜索框</span></div>
+              <div><kbd>{modKeyLabel} + F</kbd><span>聚焦关键词搜索框</span></div>
               <div><kbd>F3 / Shift+F3</kbd><span>下一处 / 上一处命中</span></div>
               <div><kbd>R</kbd><span>旋转当前活动图纸 90°</span></div>
-              <div><kbd>Ctrl + 滚轮</kbd><span>以鼠标为中心缩放图纸</span></div>
+              <div><kbd>{modKeyLabel} + 滚轮</kbd><span>以鼠标为中心缩放图纸</span></div>
             </div>
             <div className="update-row">
               <span>新功能使用引导</span>
@@ -1708,7 +1716,7 @@ function App() {
         </div>
       </div>
     </div>}
-    {guideOpen && (() => {
+    {guideOpen && !externalRequest && (() => {
       const pad = 6
       const popoverWidth = Math.min(440, window.innerWidth - 24)
       const hasTarget = guideRect !== null

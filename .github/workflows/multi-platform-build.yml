@@ -1,0 +1,128 @@
+name: Multi-Platform Build & Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      attach_to_release:
+        description: 'Attach missing multi-OS/arch packages to existing matching GitHub Release tag'
+        required: false
+        default: false
+        type: boolean
+  push:
+    tags:
+      - 'v*.*.*'
+  pull_request:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: Build (${{ matrix.label }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: win-x64-arm64
+            os: windows-latest
+            package_args: '--win --x64 --arm64'
+          - label: mac-arm64-x64
+            os: macos-latest
+            package_args: '--mac --arm64 --x64'
+          - label: linux-x64-arm64
+            os: ubuntu-latest
+            package_args: '--linux --x64 --arm64'
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run privacy and unit test suites
+        run: |
+          npm run test:privacy
+          npm test
+
+      - name: Build, package, audit, and sign (${{ matrix.label }})
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+          PDF_UPDATE_SIGNING_PRIVATE_KEY_PEM: ${{ secrets.PDF_UPDATE_SIGNING_PRIVATE_KEY_PEM }}
+        run: node scripts/package.mjs ${{ matrix.package_args }}
+
+      - name: Collect distributable artifacts
+        shell: bash
+        run: |
+          VERSION=$(node -p "JSON.parse(require('fs').readFileSync('package.json','utf8')).version")
+          mkdir -p dist-artifacts
+          for file in "release/$VERSION"/PDF-Cross-Probe-"$VERSION"-*.{zip,dmg,tar.gz} "release/$VERSION"/update-manifest*.json; do
+            if [ -f "$file" ]; then
+              cp "$file" dist-artifacts/
+            fi
+          done
+          ls -la dist-artifacts
+
+      - name: Upload workflow artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: packages-${{ matrix.label }}
+          path: dist-artifacts/*
+          if-no-files-found: error
+
+  publish-assets:
+    name: Verify Checksums & Attach Multi-Platform Assets
+    needs: build
+    if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.attach_to_release == true)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download all platform packages
+        uses: actions/download-artifact@v4
+        with:
+          path: collected
+          merge-multiple: true
+
+      - name: Generate multi-platform SHA-256 checksums
+        run: |
+          cd collected
+          sha256sum PDF-Cross-Probe-* | sort -k2 > SHA256SUMS-multiplatform.txt
+          cp SHA256SUMS-multiplatform.txt SHA256SUMS.txt
+          cat SHA256SUMS-multiplatform.txt
+
+      - name: Upload combined multi-platform bundle artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: all-platform-packages
+          path: collected/*
+          if-no-files-found: error
+
+      - name: Attach missing platform assets to matching GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          VERSION=$(node -p "JSON.parse(require('fs').readFileSync('package.json','utf8')).version")
+          TAG="v$VERSION"
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            echo "Release $TAG does not exist yet; skipping direct upload (artifacts are available in Actions summary)."
+            exit 0
+          fi
+          EXISTING=$(gh release view "$TAG" --json assets --jq '.assets[].name')
+          cd collected
+          for asset in PDF-Cross-Probe-* update-manifest*.json SHA256SUMS-multiplatform.txt SHA256SUMS.txt; do
+            [ -f "$asset" ] || continue
+            if printf '%s\n' "$EXISTING" | grep -Fqx -- "$asset"; then
+              echo "Skipping already-published asset: $asset"
+            else
+              echo "Uploading new platform asset: $asset"
+              gh release upload "$TAG" "$asset"
+            fi
+          done

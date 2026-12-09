@@ -11,6 +11,22 @@ import { encryptedPdf } from './encrypted-fixture.mjs'
 let server, browser, context, page, url
 let fixture, replacement
 let errors = []
+const modKey = process.platform === 'darwin' ? 'Meta' : 'Control'
+
+async function launchTestBrowser() {
+  if (process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH) {
+    return chromium.launch({ executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH, headless: true })
+  }
+  const channels = process.platform === 'win32'
+    ? ['msedge', 'chrome', 'chromium']
+    : ['chrome', 'msedge', 'chromium']
+  for (const channel of channels) {
+    try {
+      return await chromium.launch({ channel, headless: true })
+    } catch {}
+  }
+  return chromium.launch({ headless: true })
+}
 
 async function makePdf(ground = true) {
   const pdf = await PDFDocument.create()
@@ -93,7 +109,7 @@ before(async () => {
   server = await createServer({ server: { host: '127.0.0.1', port: 0 } })
   await server.listen()
   url = server.resolvedUrls.local[0]
-  browser = await chromium.launch({ channel: 'msedge', headless: true })
+  browser = await launchTestBrowser()
   mkdirSync('artifacts', { recursive: true })
 })
 
@@ -162,7 +178,7 @@ test('slow and failed page text do not block crisp graphics or shift search page
   await pane.locator('.paper[data-render-phase="preview"]').waitFor()
   const zoomInput = pane.locator('.zoom-value')
   await zoomInput.click()
-  await page.keyboard.press('Control+A')
+  await page.keyboard.press(`${modKey}+A`)
   await page.keyboard.type('400')
   await pane.locator('.paper[data-render-phase="preview"] .detail-canvas[data-scale="4"]').waitFor()
   await pane.locator('.paper').evaluate(element => {
@@ -439,7 +455,7 @@ test('drag selects diagram text and copies it without triggering linked search',
     window.copiedText = ''
     document.addEventListener('copy', event => { window.copiedText = getSelection().toString(); event.preventDefault() }, { once: true })
   })
-  await page.keyboard.press('Control+c')
+  await page.keyboard.press(`${modKey}+c`)
   assert.equal(await page.evaluate(() => window.copiedText), selected)
   await page.locator('[data-slot="1"] .textLayer span').filter({ hasText: /^3501$/ }).click()
   assert.equal(await termResult(page, 'R3501').count(), 1)
@@ -1361,7 +1377,7 @@ test('settings dialog, theme switch, sidebar collapse, pane swap, 90deg rotation
   await page.waitForFunction(() => document.querySelector('[data-position="0:GND"]')?.textContent === '1 / 5')
   await page.getByRole('button', { name: '收起搜索栏' }).click()
   await page.waitForFunction(() => document.querySelector('.search-sidebar')?.classList.contains('is-collapsed'))
-  await page.keyboard.press('Control+f')
+  await page.keyboard.press(`${modKey}+f`)
   await page.waitForFunction(() => !document.querySelector('.search-sidebar')?.classList.contains('is-collapsed') && document.activeElement?.getAttribute('aria-label') === '关键词')
   await page.keyboard.press('Escape')
   const beforeSwapA = await page.locator('[data-slot="0"]').boundingBox()
