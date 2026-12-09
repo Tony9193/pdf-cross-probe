@@ -56,9 +56,9 @@ A 100% **local, offline** dual-pane PDF.js viewer for hardware schematic & PCB r
 ### 快速运行（多系统便携版）
 
 1. 前往 [Releases](https://github.com/Tony9193/pdf-cross-probe/releases/latest) 按系统与架构选择对应发行包：
-   - **Windows（x64 / ARM64）**：下载 `PDF-Cross-Probe-1.2.3-win-x64.zip`（或 `win-arm64.zip`），**完整解压整个文件夹**后双击 `PDF Cross Probe.exe` 或 `Start.cmd`（请勿只单独复制 EXE）。
-   - **macOS（Apple Silicon / Intel）**：下载 `PDF-Cross-Probe-1.2.3-mac-arm64.dmg` / `.zip`（或 `mac-x64`），将 `PDF Cross Probe.app` 拖入「应用程序」目录运行。
-   - **Linux（x64 / ARM64）**：下载 `PDF-Cross-Probe-1.2.3-linux-x64.tar.gz` / `.zip`（或 `linux-arm64`），解压后运行 `./Start.sh` 或 `./pdf-cross-probe`。
+   - **Windows（x64 / ARM64）**：下载 `PDF-Cross-Probe-1.2.4-win-x64.zip`（或 `win-arm64.zip`），**完整解压整个文件夹**后双击 `PDF Cross Probe.exe` 或 `Start.cmd`（请勿只单独复制 EXE）。
+   - **macOS（Apple Silicon / Intel）**：下载 `PDF-Cross-Probe-1.2.4-mac-arm64.dmg` / `.zip`（或 `mac-x64`），将 `PDF Cross Probe.app` 拖入「应用程序」目录运行。
+   - **Linux（x64 / ARM64）**：下载 `PDF-Cross-Probe-1.2.4-linux-x64.tar.gz` / `.zip`（或 `linux-arm64`），解压后运行 `./Start.sh` 或 `./pdf-cross-probe`。
 2. 无需安装 Python、Node.js、WebView2，也无需联网。本程序未包含商业代码签名证书（Windows Authenticode / Apple Developer ID），如系统或终端安全策略提示，请按规范确认放行，切勿关闭安全软件。
 3. **升级提示**：`v1.1.3` 及以上版本可直接在「设置 → 检查更新」在线升级；`v1.1.2` 及更早版本请先手动下载解压一次。更新包签名（`update-manifest.json` / `update-manifest-<os>-<arch>.json`）用于完整性校验，不等同于操作系统代码签名。
 
@@ -86,9 +86,9 @@ npm run package:linux             # 构建 Linux x64 + ARM64 (ZIP + tar.gz)
 ## Run
 
 Portable builds support **Windows (`x64` / `arm64`)**, **macOS (`arm64` Apple Silicon / `x64` Intel)**, and **Linux (`x64` / `arm64`)**:
-- **Windows**: Extract `release/1.2.3/PDF-Cross-Probe-1.2.3-win-x64.zip` (or `win-arm64.zip`), or copy the complete unpacked directory. Double-click `PDF Cross Probe.exe` or `Start.cmd`. Do not copy the EXE alone.
-- **macOS**: Open `PDF-Cross-Probe-1.2.3-mac-arm64.dmg` (or extract the `.zip`) and move `PDF Cross Probe.app` to `Applications`.
-- **Linux**: Extract `PDF-Cross-Probe-1.2.3-linux-x64.tar.gz` (or `.zip` / `linux-arm64`) and launch `./Start.sh` or `./pdf-cross-probe`.
+- **Windows**: Extract `release/1.2.4/PDF-Cross-Probe-1.2.4-win-x64.zip` (or `win-arm64.zip`), or copy the complete unpacked directory. Double-click `PDF Cross Probe.exe` or `Start.cmd`. Do not copy the EXE alone.
+- **macOS**: Open `PDF-Cross-Probe-1.2.4-mac-arm64.dmg` (or extract the `.zip`) and move `PDF Cross Probe.app` to `Applications`.
+- **Linux**: Extract `PDF-Cross-Probe-1.2.4-linux-x64.tar.gz` (or `.zip` / `linux-arm64`) and launch `./Start.sh` or `./pdf-cross-probe`.
 
 Python, Node.js, WebView2, a local server and an internet connection are not required for viewing. Builds are distributed without commercial OS code-signing certificates (Windows Authenticode / Apple Developer ID) and may require approval under OS or company security policy; do not disable security software. Chinese usage instructions are included in `README.txt`. Versioned output keeps an already-running older release untouched.
 

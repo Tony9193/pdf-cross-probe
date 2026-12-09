@@ -214,19 +214,25 @@ function createUpdater(options) {
       }
       let tx
       try { tx = JSON.parse(await readFile(journalPath, 'utf8')) } catch { continue }
-      if (typeof tx?.target !== 'string' || !isSameTarget(tx.target, target)) continue
+      if (typeof tx?.target !== 'string') continue
+      const resolvedTxTarget = await realpath(tx.target).catch(() => tx.target)
+      if (!isSameTarget(resolvedTxTarget, target)) continue
       let result = null
       try { result = JSON.parse(await readFile(path.join(jobDir, 'result.json'), 'utf8')) } catch {}
       const backupPresent = typeof tx.backup === 'string' && await pathExists(tx.backup)
       const terminal = result?.phase === 'installed' || result?.phase === 'rolled-back'
       if (terminal && !backupPresent) {
-        if (typeof tx.stage === 'string' && path.dirname(path.resolve(tx.stage)).toLowerCase() === parent.toLowerCase() &&
-          path.basename(tx.stage).startsWith('.pdf-update-') && !isSameTarget(tx.stage, target)) {
-          await rm(tx.stage, { recursive: true, force: true }).catch(() => {})
+        if (typeof tx.stage === 'string') {
+          const stageParent = await realpath(path.dirname(tx.stage)).catch(() => path.dirname(path.resolve(tx.stage)))
+          if (isSameTarget(stageParent, parent) && path.basename(tx.stage).startsWith('.pdf-update-') && !isSameTarget(tx.stage, target)) {
+            await rm(tx.stage, { recursive: true, force: true }).catch(() => {})
+          }
         }
-        if (typeof tx.failed === 'string' && path.dirname(path.resolve(tx.failed)).toLowerCase() === parent.toLowerCase() &&
-          path.basename(tx.failed).includes('.failed-')) {
-          await rm(tx.failed, { recursive: true, force: true }).catch(() => {})
+        if (typeof tx.failed === 'string') {
+          const failedParent = await realpath(path.dirname(tx.failed)).catch(() => path.dirname(path.resolve(tx.failed)))
+          if (isSameTarget(failedParent, parent) && path.basename(tx.failed).includes('.failed-')) {
+            await rm(tx.failed, { recursive: true, force: true }).catch(() => {})
+          }
         }
         await rm(jobDir, { recursive: true, force: true }).catch(() => {})
         continue

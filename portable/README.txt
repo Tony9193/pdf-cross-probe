@@ -1,4 +1,4 @@
-PDF 联动查看器 v1.2.3 - 多系统多架构便携版（Windows / macOS / Linux · x64 / ARM64）
+PDF 联动查看器 v1.2.4 - 多系统多架构便携版（Windows / macOS / Linux · x64 / ARM64）
 
 运行环境与启动方式：
 - Windows 10/11（x64 / ARM64）：将整个文件夹完整解压到本机目录，双击 PDF Cross Probe.exe 或 Start.cmd（不要只单独拷贝 EXE；resources、DLL、pak 等文件必须一起保留）。

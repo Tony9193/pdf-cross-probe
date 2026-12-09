@@ -1,5 +1,5 @@
 {
-  "version": "1.2.3",
+  "version": "1.2.4",
   "files": [
     {
       "file": ".github/workflows/multi-platform-build.yml",
@@ -19,7 +19,7 @@
     },
     {
       "file": "README.md",
-      "sha256": "3bd740dff8479f0970056409b44f36714a323cfe1c91f4caa0fc634ea0515255"
+      "sha256": "a892d618829b397cefae8d0722b971b76722d3300911a57dbcc00d188e5e207f"
     },
     {
       "file": "docs/screenshots/bom-check.png",
@@ -71,7 +71,7 @@
     },
     {
       "file": "electron/updater.cjs",
-      "sha256": "b6a452335c9a7a78ce65a15c585c69e81a85da2fccdab764ff88837024aeebda"
+      "sha256": "c6f1673a319f90342ce9bc53c74d2b5ba9540e6a8e1375ddb5785969e60df86c"
     },
     {
       "file": "index.html",
@@ -79,15 +79,15 @@
     },
     {
       "file": "package-lock.json",
-      "sha256": "4410a8e72fa87b50aa62ff8d643d00814e47b760b768d8ce68c5d4833376ebd8"
+      "sha256": "a110da276c51744f87c61313d6736f7a627ca7375d7e0aa9bfbe25df15dfc66b"
     },
     {
       "file": "package.json",
-      "sha256": "29f11f75ffd68ace5247aef3d8edffe004748d3b8715a4f11ede039b08fa9fd0"
+      "sha256": "20882ef373e752c847346d92e85f5ff115d109eb0144b01a3f9795516aac4daa"
     },
     {
       "file": "portable/README.txt",
-      "sha256": "0dbde40de2a7c9fd11bf981237c6b296f0c5a5077ba8e152864086353f38671c"
+      "sha256": "3880df19ca04ab4392127de4c6757ae8a02b2e1520cec7aee59e36e1f8a7a4d7"
     },
     {
       "file": "portable/Start.cmd",
