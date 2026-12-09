@@ -1,22 +1,18 @@
 import react from '@vitejs/plugin-react'
 import { defineConfig } from 'vite'
-import { createReadStream, existsSync, readdirSync, cpSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { createReadStream, existsSync, readdirSync } from 'node:fs'
 import path from 'node:path'
+import { ensurePdfAssets } from './scripts/prepare-pdf-assets.ts'
 
 export default defineConfig({
   base: './',
   plugins: [react(), {
     name: 'local-pdf-assets',
+    configResolved() {
+      ensurePdfAssets()
+    },
     buildStart() {
-      const folders = ['cmaps', 'standard_fonts', 'wasm']
-      const version = JSON.parse(readFileSync('node_modules/pdfjs-dist/package.json', 'utf8')).version
-      const stamp = 'public/pdf-assets/.version'
-      if (existsSync(stamp) && readFileSync(stamp, 'utf8') === version && folders.every(folder => existsSync(`public/pdf-assets/${folder}`))) return
-      for (const folder of folders) {
-        mkdirSync(`public/pdf-assets/${folder}`, { recursive: true })
-        cpSync(`node_modules/pdfjs-dist/${folder}`, `public/pdf-assets/${folder}`, { recursive: true })
-      }
-      writeFileSync(stamp, version)
+      ensurePdfAssets()
     },
     configureServer(server) {
       const directory = process.env.PDF_SAMPLE_DIR

@@ -1,4 +1,4 @@
-const { app, BrowserWindow, dialog, ipcMain, Menu, net, protocol, session, shell } = require('electron')
+const { app, BrowserWindow, dialog, ipcMain, Menu, net, protocol, session, shell, systemPreferences } = require('electron')
 const { execFile } = require('node:child_process')
 const fsPromises = require('node:fs/promises')
 const path = require('node:path')
@@ -645,6 +645,36 @@ function createToolWindow(toolId, targetSession = '') {
     if (!closing && !windowClosing) console.error(`Unable to load tool window: ${error.message}`)
   })
   return window
+}
+
+function normalizeSystemAccentHex(raw) {
+  if (typeof raw !== 'string') return null
+  const cleaned = raw.trim().replace(/^#/, '')
+  if (!/^[0-9a-fA-F]{6}([0-9a-fA-F]{2})?$/.test(cleaned)) return null
+  return `#${cleaned.slice(0, 6).toLowerCase()}`
+}
+
+function readSystemAccentColor() {
+  try {
+    if (typeof systemPreferences?.getAccentColor !== 'function') return null
+    return normalizeSystemAccentHex(systemPreferences.getAccentColor())
+  } catch {
+    return null
+  }
+}
+
+ipcMain.handle('desktop:accent-color', event => {
+  verifyViewerOrToolSender(event)
+  return readSystemAccentColor()
+})
+if (typeof systemPreferences?.on === 'function') {
+  systemPreferences.on('accent-color-changed', (_event, newColor) => {
+    const normalized = normalizeSystemAccentHex(newColor) ?? readSystemAccentColor()
+    if (!normalized) return
+    for (const win of BrowserWindow.getAllWindows()) {
+      if (!win.isDestroyed()) win.webContents.send('desktop:accent-color-changed', normalized)
+    }
+  })
 }
 
 ipcMain.handle('desktop:open-tool-window', (event, toolId) => {

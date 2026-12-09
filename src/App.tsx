@@ -1,20 +1,23 @@
-import { Fragment, useEffect, useEffectEvent, useMemo, useRef, useState } from 'react'
+import { Fragment, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { PasswordResponses } from 'pdfjs-dist'
 import type { PDFDocumentLoadingTask } from 'pdfjs-dist'
-import { Activity, ArrowLeftRight, ArrowUpCircle, Calculator, Check, ChevronLeft, ChevronRight, ClipboardCheck, Columns2, Cpu, Download, Eraser, ExternalLink, FileDiff, Monitor, MonitorUp, Moon, PanelLeftClose, PanelLeftOpen, PanelsTopLeft, Pencil, Plus, RefreshCw, Rows2, Search, Settings, Spotlight, Square, Sun, Thermometer, Trash2, Undo2, Wrench, X } from 'lucide-react'
+import { Activity, ArrowLeftRight, ArrowUpCircle, Calculator, Check, ChevronLeft, ChevronRight, ClipboardCheck, Columns2, Cpu, Download, Eraser, ExternalLink, FileDiff, MessageSquareText, Monitor, MonitorUp, Moon, MousePointerClick, PanelLeftClose, PanelLeftOpen, PanelsTopLeft, Pencil, Plus, RefreshCw, Rows2, Search, Settings, Sparkles, Spotlight, Square, Sun, Thermometer, Trash2, Undo2, Wrench, X } from 'lucide-react'
 import PdfPane from './PdfPane'
 import ReleaseNotes from './ReleaseNotes'
 import type { ReleasePageTarget } from './releaseNotesParser'
 import { editInk, emptyInk } from './ink'
 import type { InkAction, InkState, InkTool } from './ink'
 import type { ColoredMatch, Navigation, PasswordPrompt, TextSelection } from './PdfPane'
-import { createPdfTask, indexPage } from './pdf'
+import { createPdfTask, getPageAnnotations, indexPage } from './pdf'
 import type { DocumentSession, PageIndex } from './pdf'
-import { DocumentSearchIndex, nextMatchIndex, splitKeywords } from './search'
+import type { AnnotationSearchEntry } from './annotations'
+import { AnnotationSearchIndex, DocumentSearchIndex, nextMatchIndex, searchCombined, splitKeywords } from './search'
 import type { SearchResult } from './search'
 import type { ReadingMode, ViewSnapshot } from './reading'
 import { TOOL_DEFINITIONS } from './tools/registry.ts'
 import type { ToolId } from './tools/registry.ts'
+import { THEME_STYLES, applyDocumentTheme, getThemeStyleSwatch, normalizeHexColor, normalizeThemeMode, normalizeThemeStyle } from './themes.ts'
+import type { ThemeMode, ThemeStyle } from './themes.ts'
 import packageInfo from '../package.json'
 import './App.css'
 
@@ -29,13 +32,15 @@ const toolIcons: Record<ToolId, typeof Wrench> = {
 
 const palette = ['#e33c41', '#14856d', '#1975d2', '#c27700', '#bc438f', '#5b64bc', '#008b9b', '#765629']
 const settingsStorageKey = 'pdf-cross-probe:settings:v1'
-type ThemeMode = 'light' | 'dark' | 'system'
 type AppSettings = {
   theme: ThemeMode
+  themeStyle: ThemeStyle
   dimOpacity: number
   defaultDim: boolean
   defaultTolerant: boolean
   autoFitOnLoad: boolean
+  annotationHoverPreview: boolean
+  guideCompleted: boolean
   rememberLayout: boolean
   savedVertical: boolean
   savedSplits: { horizontal: number; vertical: number }
@@ -45,10 +50,13 @@ type AppSettings = {
 }
 const defaultSettings: AppSettings = {
   theme: 'light',
+  themeStyle: 'classic',
   dimOpacity: 0.62,
   defaultDim: false,
   defaultTolerant: false,
   autoFitOnLoad: false,
+  annotationHoverPreview: true,
+  guideCompleted: false,
   rememberLayout: true,
   savedVertical: false,
   savedSplits: { horizontal: 50, vertical: 50 },
@@ -63,11 +71,14 @@ function loadSettings(): AppSettings {
     if (!raw) return defaultSettings
     const parsed = JSON.parse(raw) as Partial<AppSettings>
     return {
-      theme: parsed.theme === 'dark' || parsed.theme === 'system' ? parsed.theme : 'light',
+      theme: normalizeThemeMode(parsed.theme),
+      themeStyle: normalizeThemeStyle(parsed.themeStyle),
       dimOpacity: typeof parsed.dimOpacity === 'number' ? Math.max(0.25, Math.min(0.85, parsed.dimOpacity)) : 0.62,
       defaultDim: Boolean(parsed.defaultDim),
       defaultTolerant: Boolean(parsed.defaultTolerant),
       autoFitOnLoad: Boolean(parsed.autoFitOnLoad),
+      annotationHoverPreview: parsed.annotationHoverPreview !== false,
+      guideCompleted: Boolean(parsed.guideCompleted),
       rememberLayout: parsed.rememberLayout !== false,
       defaultReadingMode: parsed.defaultReadingMode === 'continuous-scroll' || parsed.defaultReadingMode === 'wheel-page' ? parsed.defaultReadingMode : 'off',
       continuousMode: parsed.continuousMode === 'wheel-page' ? 'wheel-page' : 'continuous-scroll',
@@ -147,6 +158,8 @@ type DesktopBridge = {
   setShellIntegration: (enabled: boolean) => Promise<{ supported: boolean; enabled: boolean; executablePath: string }>
   openToolWindow?: (toolId: string) => Promise<{ ok: boolean } | void>
   focusSession?: (sessionId?: string) => Promise<{ ok: boolean }>
+  getAccentColor?: () => Promise<string | null>
+  onAccentColorChange?: (callback: (color: string) => void) => () => void
 }
 declare global {
   interface Window { pdfCrossProbeDesktop?: DesktopBridge }
@@ -154,10 +167,10 @@ declare global {
 
 type Term = { id: string; value: string; color: string }
 type DocumentInfo = { id: string; name: string; bytes: Uint8Array; password?: string }
-type SharedState = { terms: Term[]; dim: boolean; tolerant: boolean[]; settings?: AppSettings }
-type DocumentMetadata = { id: string; name: string; indexed: number; indexFailures?: number; ready: boolean; waitingPassword?: boolean; texts: string[]; padReferenceBoundaries?: number[][] }
-type LeftIndexUpdate = DocumentSession | Omit<DocumentMetadata, 'texts' | 'padReferenceBoundaries'> | null
-type LeftIndexDelta = { id: string; from: number; indexFailures?: number; pages: { text: string; boundaries?: number[] }[]; ready: boolean }
+type SharedState = { terms: Term[]; dim: boolean; tolerant: boolean[]; searchAnnotations?: boolean; settings?: AppSettings }
+type DocumentMetadata = { id: string; name: string; indexed: number; indexFailures?: number; annotationCount?: number; ready: boolean; waitingPassword?: boolean; texts: string[]; padReferenceBoundaries?: number[][]; annotations?: AnnotationSearchEntry[][] }
+type LeftIndexUpdate = DocumentSession | Omit<DocumentMetadata, 'texts' | 'padReferenceBoundaries' | 'annotations'> | null
+type LeftIndexDelta = { id: string; from: number; indexFailures?: number; annotationCount?: number; pages: { text: string; boundaries?: number[]; annotations?: AnnotationSearchEntry[] }[]; ready: boolean }
 
 function termKey(value: string) {
   return value.normalize('NFKC').trim().toUpperCase()
@@ -174,7 +187,7 @@ function PageLinks({ counts, term, onPage }: { counts: Map<number, number>; term
     {start + size < counts.size && <button type="button" onClick={() => setOffset(start + size)}>下一组</button>}
   </div>
 }
-type RemoteDocument = { id: string; name: string; indexed: number; indexFailures?: number; ready: boolean; waitingPassword?: boolean; search: DocumentSearchIndex }
+type RemoteDocument = { id: string; name: string; indexed: number; indexFailures?: number; annotationCount?: number; ready: boolean; waitingPassword?: boolean; search: DocumentSearchIndex; annotationSearch: AnnotationSearchIndex }
 type MatchPosition = { documentId: string; index: number; mode: SearchResult['mode'] }
 type FocusTarget = { slot: number; termId: string; position: MatchPosition; navigation: Navigation; active?: boolean }
 
@@ -200,7 +213,16 @@ function App() {
   const settingsRef = useRef(settings)
   settingsRef.current = settings
   const [systemDark, setSystemDark] = useState(() => window.matchMedia('(prefers-color-scheme: dark)').matches)
+  const [systemAccent, setSystemAccent] = useState<string | null>(null)
   const [settingsOpen, setSettingsOpen] = useState(false)
+  const [guideOpen, setGuideOpen] = useState(() => {
+    if (detached) return false
+    const params = new URLSearchParams(location.search)
+    if (params.get('guide') === '1') return !settings.guideCompleted
+    return !settings.guideCompleted && !navigator.webdriver
+  })
+  const [guideHoverChoice, setGuideHoverChoice] = useState(() => settings.annotationHoverPreview)
+  const [guideRect, setGuideRect] = useState<{ left: number; top: number; width: number; height: number } | null>(null)
   const [toolboxOpen, setToolboxOpen] = useState(false)
   const toolboxMenuRef = useRef<HTMLDivElement>(null)
   const sessionIdRef = useRef('')
@@ -266,8 +288,10 @@ function App() {
   passwordPromptsRef.current = passwordPrompts
   const [terms, setTerms] = useState<Term[]>([]), [input, setInput] = useState('')
   const [tolerant, setTolerant] = useState(() => [settings.defaultTolerant, settings.defaultTolerant])
+  const [searchAnnotations, setSearchAnnotations] = useState(false)
   const [dim, setDim] = useState(() => settings.defaultDim)
   const previousTolerance = useRef(tolerant)
+  const previousSearchAnnotations = useRef(searchAnnotations)
   const [vertical, setVertical] = useState(() => settings.rememberLayout ? settings.savedVertical : false), [separated, setSeparated] = useState(false)
   const [narrow, setNarrow] = useState(() => window.matchMedia('(max-width: 650px)').matches)
   const [splitSizes, setSplitSizes] = useState(() => settings.rememberLayout ? settings.savedSplits : { horizontal: 50, vertical: 50 })
@@ -292,13 +316,26 @@ function App() {
   const statsRef = useRef(statsDocuments)
   statsRef.current = statsDocuments
   const channel = useRef<BroadcastChannel | null>(null), childWindow = useRef<Window | null>(null)
-  const stateRef = useRef<SharedState>({ terms, dim, tolerant, settings }), colorCounter = useRef(0)
-  documentsRef.current = documents; termsRef.current = terms; stateRef.current = { terms, dim, tolerant, settings }
+  const stateRef = useRef<SharedState>({ terms, dim, tolerant, searchAnnotations, settings }), colorCounter = useRef(0)
+  documentsRef.current = documents; termsRef.current = terms; stateRef.current = { terms, dim, tolerant, searchAnnotations, settings }
 
   const resolvedTheme = settings.theme === 'system' ? (systemDark ? 'dark' : 'light') : settings.theme
   useEffect(() => {
-    document.documentElement.dataset.theme = resolvedTheme
-  }, [resolvedTheme])
+    applyDocumentTheme(resolvedTheme, settings.themeStyle, systemAccent)
+  }, [resolvedTheme, settings.themeStyle, systemAccent])
+
+  useEffect(() => {
+    const desktop = window.pdfCrossProbeDesktop
+    if (!desktop?.getAccentColor) return
+    let active = true
+    void desktop.getAccentColor().then(color => {
+      if (active) setSystemAccent(normalizeHexColor(color))
+    }).catch(() => {})
+    const offAccent = desktop.onAccentColorChange?.(color => {
+      if (active) setSystemAccent(normalizeHexColor(color))
+    })
+    return () => { active = false; offAccent?.() }
+  }, [])
 
   useEffect(() => {
     try { localStorage.setItem(settingsStorageKey, JSON.stringify(settings)) } catch { /* ignore storage errors */ }
@@ -326,6 +363,24 @@ function App() {
     }
   }, [])
 
+  useLayoutEffect(() => {
+    if (!guideOpen) { setGuideRect(null); return }
+    const measure = () => {
+      const target = (
+        document.querySelector<HTMLElement>('[data-slot="0"] .annot-mode-btn') ??
+        document.querySelector<HTMLElement>('.annot-mode-btn')
+      )
+      if (!target) { setGuideRect(null); return }
+      const box = target.getBoundingClientRect()
+      if (box.width < 1 || box.height < 1) { setGuideRect(null); return }
+      setGuideRect({ left: box.left, top: box.top, width: box.width, height: box.height })
+    }
+    measure()
+    const raf = requestAnimationFrame(measure)
+    window.addEventListener('resize', measure)
+    return () => { cancelAnimationFrame(raf); window.removeEventListener('resize', measure) }
+  }, [guideOpen, sidebarCollapsed, swapped, vertical, collapsedPane])
+
   useEffect(() => {
     if (!toolboxOpen) return
     const onPointerDown = (event: PointerEvent) => {
@@ -338,7 +393,13 @@ function App() {
   }, [toolboxOpen])
 
   function searchResult(session: DocumentSession | RemoteDocument, term: Term, slot: number): SearchResult {
-    const result = session.search.search(term.value, stateRef.current.tolerant[slot])
+    const result = searchCombined(
+      session.search,
+      session.annotationSearch,
+      term.value,
+      stateRef.current.tolerant[slot],
+      Boolean(stateRef.current.searchAnnotations),
+    )
     // 索引尚未完成时不能判定全文没有精确命中，避免过早回退到容错结果。
     return !session.ready && !stateRef.current.tolerant[slot] && result.mode === 'tolerant' ? { mode: 'exact', matches: [] } : result
   }
@@ -347,7 +408,7 @@ function App() {
     const values = new Map<string, SearchResult>()
     if (session) for (const term of terms) values.set(term.id, searchResult(session, term, slot))
     return values
-  }), [documents, remoteLeft, terms, tolerant])
+  }), [documents, remoteLeft, terms, tolerant, searchAnnotations])
   const { colored, pageCounts } = useMemo(() => {
     const colored = results.map(() => ({ byPage: new Map<number, ColoredMatch[]>(), count: 0 }))
     const pageCounts = results.map((result, slot) => new Map(terms.map(term => {
@@ -402,7 +463,7 @@ function App() {
       const previous = positionsRef.current[`${slot}:${termId}`]
       let current = previous?.documentId === session.id && previous.mode === result.mode ? previous.index : -1
       if (page !== undefined && (viewsRef.current[slot]?.documentId !== session.id || viewsRef.current[slot]?.page !== page || navigationRef.current[slot]?.term !== term.value)) current = -1
-      const index = source?.slot === slot ? result.matches.findIndex(match => match.page === source.selection.page && match.start === source.selection.start && match.length === source.selection.length)
+      const index = source?.slot === slot ? result.matches.findIndex(match => !match.annotationId && match.page === source.selection.page && match.start === source.selection.start && match.length === source.selection.length)
         : direction === undefined ? nextMatchIndex(result.matches, -1, 1, page) : nextMatchIndex(result.matches, current, direction, page)
       if (index < 0) continue
       targets.push({ slot, termId, position: { documentId: session.id, index, mode: result.mode },
@@ -453,7 +514,7 @@ function App() {
       const result = searchResult(session, term, slot), match = result.matches[position.index]
       if (!match || result.mode !== position.mode) return []
       const current = navigationRef.current[slot]
-      const active = current?.term === term.value && current.match.page === match.page && current.match.start === match.start && current.match.length === match.length
+      const active = current?.term === term.value && current.match.page === match.page && current.match.start === match.start && current.match.length === match.length && current.match.annotationId === match.annotationId
       return [{ slot, termId, position, active, navigation: active ? { ...current!, preservePosition: false } : { id: crypto.randomUUID(), documentId: session.id, term: term.value, match } }]
     })
   }
@@ -466,6 +527,10 @@ function App() {
       channel.current?.postMessage({ type: 'settings', settings: next })
       return next
     })
+  }
+  function completeGuide(hoverEnabled: boolean) {
+    updateSettings({ annotationHoverPreview: hoverEnabled, guideCompleted: true })
+    setGuideOpen(false)
   }
   function addTerms(values: string[], source?: { slot: number; selection: TextSelection }) {
     const next = [...termsRef.current]
@@ -486,10 +551,14 @@ function App() {
     broadcast({ ...stateRef.current, terms: next }, targets)
   }
 
+  function toAnnotationEntries(page: PageIndex): AnnotationSearchEntry[] {
+    return (page.annotations ?? []).map(item => ({ id: item.id, rect: item.rect, searchText: item.searchText }))
+  }
+
   function metadata(session: DocumentSession): DocumentMetadata {
     const pages = session.pages.slice(0, session.indexed)
-    return { id: session.id, name: session.name, indexed: session.indexed, indexFailures: session.indexFailures, ready: session.ready,
-      texts: pages.map(page => page.text), padReferenceBoundaries: pages.map(page => page.padReferenceBoundaries ?? []) }
+    return { id: session.id, name: session.name, indexed: session.indexed, indexFailures: session.indexFailures, annotationCount: session.annotationCount, ready: session.ready,
+      texts: pages.map(page => page.text), padReferenceBoundaries: pages.map(page => page.padReferenceBoundaries ?? []), annotations: pages.map(toAnnotationEntries) }
   }
 
   function leftSnapshot(value = leftIndexRef.current): DocumentMetadata | null {
@@ -502,8 +571,8 @@ function App() {
     if (!indexReceiver.current) return
     if (value && 'pdf' in value && previous?.id === value.id && !('waitingPassword' in previous && previous.waitingPassword)) {
       const from = previous.indexed
-      const delta: LeftIndexDelta = { id: value.id, from, indexFailures: value.indexFailures, ready: value.ready,
-        pages: value.pages.slice(from, value.indexed).map(page => ({ text: page.text, boundaries: page.padReferenceBoundaries })) }
+      const delta: LeftIndexDelta = { id: value.id, from, indexFailures: value.indexFailures, annotationCount: value.annotationCount, ready: value.ready,
+        pages: value.pages.slice(from, value.indexed).map(page => ({ text: page.text, boundaries: page.padReferenceBoundaries, annotations: toAnnotationEntries(page) })) }
       channel.current?.postMessage({ type: 'left-delta', delta })
     } else channel.current?.postMessage({ type: 'left-index', left: leftSnapshot(value) })
   }
@@ -518,9 +587,13 @@ function App() {
     }
     if (current?.id === value.id && current.indexed > value.indexed) return
     const search = current?.id === value.id ? current.search : new DocumentSearchIndex()
+    const annotationSearch = current?.id === value.id ? current.annotationSearch : new AnnotationSearchIndex()
     const start = current?.id === value.id ? current.indexed : 0
-    for (const [index, text] of value.texts.slice(start).entries()) search.append(text, value.padReferenceBoundaries?.[start + index])
-    const next = { id: value.id, name: value.name, indexed: value.indexed, indexFailures: value.indexFailures, ready: value.ready, waitingPassword: value.waitingPassword, search }
+    for (const [index, text] of value.texts.slice(start).entries()) {
+      search.append(text, value.padReferenceBoundaries?.[start + index])
+      annotationSearch.append(value.annotations?.[start + index] ?? [])
+    }
+    const next = { id: value.id, name: value.name, indexed: value.indexed, indexFailures: value.indexFailures, annotationCount: value.annotationCount ?? 0, ready: value.ready, waitingPassword: value.waitingPassword, search, annotationSearch }
     remoteLeftRef.current = next
     statsRef.current = [next, documentsRef.current[1]]
     setRemoteLeft(next)
@@ -536,8 +609,11 @@ function App() {
       }
       return
     }
-    for (const page of delta.pages) current.search.append(page.text, page.boundaries)
-    const next = { ...current, indexed: delta.from + delta.pages.length, indexFailures: delta.indexFailures ?? current.indexFailures, ready: delta.ready }
+    for (const page of delta.pages) {
+      current.search.append(page.text, page.boundaries)
+      current.annotationSearch.append(page.annotations ?? [])
+    }
+    const next = { ...current, indexed: delta.from + delta.pages.length, indexFailures: delta.indexFailures ?? current.indexFailures, annotationCount: delta.annotationCount ?? current.annotationCount, ready: delta.ready }
     remoteLeftRef.current = next; statsRef.current = [next, documentsRef.current[1]]
     setRemoteLeft(next)
   }
@@ -601,7 +677,7 @@ function App() {
       const initialRaster = new Promise<void>(resolve => { markInitialRaster = resolve })
       const retainedBytes = keepBytes ? bytes : new Uint8Array(0)
       const session: DocumentSession = { id, name, bytes: retainedBytes, password: passwordsRef.current[slot], pdf, pages: [], indexed: 0, indexFailures: 0, ready: false,
-        search: new DocumentSearchIndex(), markInitialRaster }
+        search: new DocumentSearchIndex(), annotationSearch: new AnnotationSearchIndex(), annotationCount: 0, markInitialRaster }
       setDocuments(value => value.map((item, index) => index === slot ? session : item))
       setLoading(value => value.map((item, index) => index === slot ? false : item))
       // Avoid contending with the first raster on the parser worker. Hidden or failed panes must still index.
@@ -616,12 +692,16 @@ function App() {
         catch (error) {
           if (revisions.current[slot] !== revision) return
           console.warn(`PDF text index failed on page ${page}:`, error)
-          indexedPage = { text: '', segments: [], error: `第 ${page} 页无法提取文字，仅查看` }
+          const fallbackAnnotations = await pdf.getPage(page).then(proxy => getPageAnnotations(proxy, pdf)).catch(() => [])
+          indexedPage = { text: '', segments: [], ...(fallbackAnnotations.length ? { annotations: fallbackAnnotations } : {}), error: `第 ${page} 页无法提取文字，仅查看` }
           session.indexFailures++
         }
         if (revisions.current[slot] !== revision) return
         session.pages.push(indexedPage); session.indexed = page
         session.search.append(indexedPage.text, indexedPage.padReferenceBoundaries)
+        const annotationEntries = toAnnotationEntries(indexedPage)
+        session.annotationCount += annotationEntries.length
+        session.annotationSearch.append(annotationEntries)
         if (page % 3 === 0 || page === pdf.numPages) {
           // The loader only appends pages; indexed marks the published prefix for this snapshot.
           const snapshot = { ...session, ready: page === pdf.numPages }
@@ -951,9 +1031,12 @@ function App() {
         const state = message.state as SharedState
         setKeywordState(state.terms); stateRef.current = state
         if (state.settings) setSettings(state.settings)
-        if ('left' in message) previousTolerance.current = state.tolerant
+        if ('left' in message) {
+          previousTolerance.current = state.tolerant
+          previousSearchAnnotations.current = Boolean(state.searchAnnotations)
+        }
         colorCounter.current = Math.max(colorCounter.current, state.terms.length)
-        setDim(state.dim); setTolerant(state.tolerant)
+        setDim(state.dim); setTolerant(state.tolerant); setSearchAnnotations(Boolean(state.searchAnnotations))
         if ('left' in message) receiveLeft(message.left)
         if (message.rightView) viewsRef.current[1] = message.rightView
         if (message.right && message.rightInk?.id === message.right.id) setSlotInk(1, message.rightInk)
@@ -1042,6 +1125,7 @@ function App() {
         return
       }
       if (event.key === 'Escape') {
+        if (guideOpen) { event.preventDefault(); completeGuide(guideHoverChoice); return }
         if (toolboxOpen) { event.preventDefault(); setToolboxOpen(false); return }
         if (updateOpen) { event.preventDefault(); setUpdateOpen(false); return }
         if (settingsOpen) { event.preventDefault(); setSettingsOpen(false); return }
@@ -1065,11 +1149,12 @@ function App() {
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [toolboxOpen, settingsOpen, externalRequest?.requestId, externalConfirm, updateOpen, externalSubmitting, separated, collapsedPane])
+  }, [guideOpen, guideHoverChoice, toolboxOpen, settingsOpen, externalRequest?.requestId, externalConfirm, updateOpen, externalSubmitting, separated, collapsedPane])
 
   useEffect(() => {
+    const annotModeChanged = previousSearchAnnotations.current !== searchAnnotations
     for (const slot of [0, 1]) {
-      if (previousTolerance.current[slot] === tolerant[slot]) continue
+      if (previousTolerance.current[slot] === tolerant[slot] && !annotModeChanged) continue
       const active = termsRef.current.find(term => term.value === navigationRef.current[slot]?.term) ?? termsRef.current.at(-1)
       const session = statsRef.current[slot]
       if (active && session?.ready) {
@@ -1080,6 +1165,7 @@ function App() {
       }
     }
     previousTolerance.current = tolerant
+    previousSearchAnnotations.current = searchAnnotations
     const readyTargets = pendingFocus.current.filter(target => canApplyFocus(statsRef.current[target.slot], target))
     if (readyTargets.length) applyFocus(readyTargets)
     const activeId = (activeTermIdRef.current && termsRef.current.some(t => t.id === activeTermIdRef.current))
@@ -1097,7 +1183,7 @@ function App() {
         locate(activeId, undefined, slot, undefined, deferredSource)
       }
     }
-  }, [documents[0]?.id, documents[0]?.indexed, documents[0]?.ready, documents[1]?.id, documents[1]?.indexed, documents[1]?.ready, remoteLeft?.id, remoteLeft?.indexed, remoteLeft?.ready, tolerant])
+  }, [documents[0]?.id, documents[0]?.indexed, documents[0]?.ready, documents[1]?.id, documents[1]?.indexed, documents[1]?.ready, remoteLeft?.id, remoteLeft?.indexed, remoteLeft?.ready, tolerant, searchAnnotations])
 
   useEffect(() => () => {
     window.clearTimeout(transitionTimerRef.current)
@@ -1273,7 +1359,8 @@ function App() {
       setShellBusy(false)
     }
   }
-  const noText = (slot: number) => statsDocuments[slot]?.ready && !statsDocuments[slot]?.search.hasText
+  const noText = (slot: number) => statsDocuments[slot]?.ready && !statsDocuments[slot]?.search.hasText && !(searchAnnotations && statsDocuments[slot]?.annotationSearch.hasContent)
+  const totalAnnotations = (statsDocuments[0]?.annotationCount ?? 0) + (statsDocuments[1]?.annotationCount ?? 0)
   const interactiveSlots = visibleSlots.filter(s => activeCollapsed !== s)
   const hasVisibleDocument = interactiveSlots.some(s => documents[s] !== null)
   let undoSlot: number | null = null
@@ -1381,6 +1468,16 @@ function App() {
             }
           }}
           onChange={event => setInput(event.target.value)} />
+        <label className="search-annot-toggle" title="同时检索 PDF 元件注释与批注中的隐藏参数（如内部料号、封装、容值）">
+          <input type="checkbox" checked={searchAnnotations} onChange={event => {
+            const checked = event.target.checked
+            stateRef.current = { ...stateRef.current, searchAnnotations: checked }
+            setSearchAnnotations(checked)
+            broadcast({ ...stateRef.current, searchAnnotations: checked })
+          }} />
+          <span>含元件注释</span>
+          {totalAnnotations > 0 && <small title={`已索引 ${totalAnnotations} 处元件注释/批注`}>{totalAnnotations}</small>}
+        </label>
         <button className="search-command" type="submit" disabled={!input.trim()}><Search size={15} />追加高亮</button>
       </form>
       <div className="results-heading"><h2>命中清单</h2><button title="清空关键词" disabled={!terms.length} onClick={() => { setKeywordState([]); broadcast({ ...stateRef.current, terms: [] }) }}><Trash2 size={15} /></button></div>
@@ -1424,7 +1521,7 @@ function App() {
          ink={ink[slot]} inkTool={inkTool} onInk={action => applyInk(slot, documents[slot]?.id ?? '', action, true)} onExitInk={exitInk}
         cachePixels={windowCachePixels === null ? undefined : Math.floor(windowCachePixels / visibleSlots.length)}
         collapsed={activeCollapsed === slot} transitioning={transitioningSlot === slot}
-        dimOpacity={settings.dimOpacity} autoFitOnLoad={settings.autoFitOnLoad} rotationTrigger={rotationTriggers[slot]}
+        dimOpacity={settings.dimOpacity} autoFitOnLoad={settings.autoFitOnLoad} annotationHoverPreview={settings.annotationHoverPreview} rotationTrigger={rotationTriggers[slot]}
         defaultReadingMode={settings.defaultReadingMode} continuousMode={settings.continuousMode} restoreView={viewsRef.current[slot]}
         passwordPrompt={passwordPrompts[slot]} matches={colored[slot]} navigation={navigation[slot]} dim={dim} tolerant={tolerant[slot]} samples={samples}
         onActivate={() => setActiveSlot(slot as 0 | 1)}
@@ -1432,6 +1529,7 @@ function App() {
         onClose={() => closeDocument(slot)}
         onPasswordSubmit={password => submitPassword(slot, password)} onPasswordCancel={() => cancelPassword(slot)}
         onTerm={(value, selection) => addTerms([value], { slot, selection })}
+        onSearchValue={value => { setSidebarCollapsed(false); addTerms([value]) }}
         onViewChange={(_documentId, _page, view) => { if (view) { viewsRef.current[slot] = view; channel.current?.postMessage({ type: 'view', slot, view }) } }}
         onTolerant={value => { const next = tolerant.map((item, index) => index === slot ? value : item); setTolerant(next); broadcast({ ...stateRef.current, tolerant: next }) }} /></Fragment>)}
       {visibleSlots.length === 2 && ([0, 1] as const).map(slot => {
@@ -1470,6 +1568,40 @@ function App() {
                   <Icon size={16} /><span>{label}</span>
                 </button>
               ))}
+            </div>
+            <h3>界面风格</h3>
+            <div className="style-options" role="radiogroup" aria-label="界面风格">
+              {THEME_STYLES.map(styleDef => {
+                const swatch = getThemeStyleSwatch(styleDef, resolvedTheme, systemAccent)
+                const active = settings.themeStyle === styleDef.id
+                const badgeText = styleDef.id === 'material_you' && systemAccent ? '跟随 Windows' : styleDef.badge
+                return (
+                  <button key={styleDef.id} type="button" role="radio" aria-checked={active}
+                    className={`style-card ${active ? 'is-active' : ''}`}
+                    onClick={() => updateSettings({ themeStyle: styleDef.id })}>
+                    <span className="style-preview" aria-hidden="true" style={{
+                      '--preview-bg': swatch.bg,
+                      '--preview-surface': swatch.surface,
+                      '--preview-accent': swatch.accent,
+                      '--preview-border': swatch.border,
+                    } as React.CSSProperties}>
+                      <span className="style-preview-top"><span className="style-preview-dot" /></span>
+                      <span className="style-preview-body">
+                        <span className="style-preview-side" />
+                        <span className="style-preview-main"><span className="style-preview-pill" /></span>
+                      </span>
+                    </span>
+                    <span className="style-card-meta">
+                      <span className="style-card-title">
+                        <strong>{styleDef.name}</strong>
+                        <span className="style-card-badge">{badgeText}</span>
+                      </span>
+                      <span className="style-card-desc">{styleDef.description}</span>
+                    </span>
+                    {active && <Check size={15} className="style-card-check" aria-hidden="true" />}
+                  </button>
+                )
+              })}
             </div>
           </section>
           <section className="setting-section">
@@ -1511,6 +1643,10 @@ function App() {
                 const next = [checked, checked]
                 setTolerant(next); broadcast({ ...stateRef.current, tolerant: next })
               }} />
+            </label>
+            <label className="setting-toggle">
+              <div><strong>元件注释开启悬停预览</strong><span>在「查看元件注释」模式下，鼠标在元件框停稳约 0.45 秒自动预览；关闭后仅点击元件才弹出</span></div>
+              <input type="checkbox" checked={settings.annotationHoverPreview} onChange={event => updateSettings({ annotationHoverPreview: event.target.checked })} />
             </label>
             <label className="setting-toggle">
               <div><strong>打开 PDF 时自动整页适配</strong><span>加载新图纸后自动缩放到完整显示第 1 页</span></div>
@@ -1560,10 +1696,109 @@ function App() {
               <div><kbd>R</kbd><span>旋转当前活动图纸 90°</span></div>
               <div><kbd>Ctrl + 滚轮</kbd><span>以鼠标为中心缩放图纸</span></div>
             </div>
+            <div className="update-row">
+              <span>新功能使用引导</span>
+              <button type="button" className="command" onClick={() => {
+                setSettingsOpen(false)
+                setGuideHoverChoice(settings.annotationHoverPreview)
+                setGuideOpen(true)
+              }}><Sparkles size={14} />重新查看引导</button>
+            </div>
           </section>
         </div>
       </div>
     </div>}
+    {guideOpen && (() => {
+      const pad = 6
+      const popoverWidth = Math.min(440, window.innerWidth - 24)
+      const hasTarget = guideRect !== null
+      const ringLeft = hasTarget ? guideRect.left - pad : 0
+      const ringTop = hasTarget ? guideRect.top - pad : 0
+      const ringWidth = hasTarget ? guideRect.width + pad * 2 : 0
+      const ringHeight = hasTarget ? guideRect.height + pad * 2 : 0
+      const targetCenterX = hasTarget ? guideRect.left + guideRect.width / 2 : window.innerWidth / 2
+      const popLeft = hasTarget
+        ? Math.max(12, Math.min(window.innerWidth - popoverWidth - 12, targetCenterX - popoverWidth / 2))
+        : 0
+      const popTop = hasTarget ? Math.min(window.innerHeight - 280, ringTop + ringHeight + 16) : 0
+      const arrowLeft = hasTarget ? Math.max(22, Math.min(popoverWidth - 22, targetCenterX - popLeft)) : popoverWidth / 2
+      const card = (
+        <div
+          className={`settings-modal guide-modal ${hasTarget ? 'is-anchored' : ''}`}
+          role="dialog"
+          aria-modal="true"
+          aria-label="新功能使用引导"
+          style={hasTarget ? { left: popLeft, top: popTop, width: popoverWidth } : undefined}
+          onClick={event => event.stopPropagation()}
+        >
+          {hasTarget && <div className="guide-arrow" aria-hidden="true" style={{ left: arrowLeft }} />}
+          <header className="modal-header guide-header">
+            <div className="guide-heading">
+              <h2><Sparkles size={16} />点这里开启 · 查看元件详细注释</h2>
+              <span>v{packageInfo.version} 新功能引导 · 保存后后续更新不再弹出</span>
+            </div>
+            <button type="button" className="icon-button" aria-label="关闭使用引导" onClick={() => completeGuide(guideHoverChoice)}><X size={17} /></button>
+          </header>
+          <div className="modal-body guide-body">
+            <div className="guide-steps">
+              <div className="guide-step">
+                <span className="guide-step-icon"><MessageSquareText size={16} /></span>
+                <div>
+                  <strong>透明细框看全器件参数，不遮挡芯片引脚</strong>
+                  <p>打开带元件参数的原理图 PDF 后，上方高亮按钮会显示本页注释数。点击开启即可查看完整器件参数、一键复制或加入搜索；左侧搜索栏勾选「含元件注释」可直接搜料号。</p>
+                </div>
+              </div>
+              <div className="guide-step">
+                <span className="guide-step-icon"><Sparkles size={16} /></span>
+                <div>
+                  <strong>设置内新增 7 套经典界面风格</strong>
+                  <p>右上角「设置 → 界面风格」可切换 Windows 11、macOS 极简、Material You、Catppuccin、Nord 极地、护眼暖纸等风格。</p>
+                </div>
+              </div>
+            </div>
+            <section className="setting-section">
+              <h3>是否开启鼠标悬停预览？（后续可在「设置」随时修改）</h3>
+              <div className="guide-choice-grid" role="radiogroup" aria-label="元件注释触发方式">
+                <button type="button" role="radio" aria-checked={guideHoverChoice}
+                  className={`guide-choice-card ${guideHoverChoice ? 'is-active' : ''}`}
+                  onClick={() => setGuideHoverChoice(true)}>
+                  <div className="guide-choice-head">
+                    <MessageSquareText size={15} />
+                    <strong>开启悬停预览</strong>
+                    {guideHoverChoice && <Check size={14} className="style-card-check" />}
+                  </div>
+                  <span>停稳约 0.45 秒自动预览，划过不闪屏；点击立即固定。</span>
+                </button>
+                <button type="button" role="radio" aria-checked={!guideHoverChoice}
+                  className={`guide-choice-card ${!guideHoverChoice ? 'is-active' : ''}`}
+                  onClick={() => setGuideHoverChoice(false)}>
+                  <div className="guide-choice-head">
+                    <MousePointerClick size={15} />
+                    <strong>仅点击元件弹出</strong>
+                    {!guideHoverChoice && <Check size={14} className="style-card-check" />}
+                  </div>
+                  <span>关闭悬停自动弹窗，移动鼠标零打扰，点元件才弹出。</span>
+                </button>
+              </div>
+            </section>
+            <div className="guide-footer">
+              <button type="button" autoFocus className="search-command guide-confirm-btn" onClick={() => completeGuide(guideHoverChoice)}>
+                <Check size={15} />保存偏好并开始使用
+              </button>
+            </div>
+          </div>
+        </div>
+      )
+      return hasTarget ? (
+        <div className="guide-spotlight-overlay" onClick={() => completeGuide(guideHoverChoice)}>
+          <div className="guide-spotlight-ring" aria-hidden="true"
+            style={{ left: ringLeft, top: ringTop, width: ringWidth, height: ringHeight }} />
+          {card}
+        </div>
+      ) : (
+        <div className="modal-backdrop" onClick={() => completeGuide(guideHoverChoice)}>{card}</div>
+      )
+    })()}
     {updateOpen && <div className="modal-backdrop" onClick={() => setUpdateOpen(false)}>
       <div className="settings-modal" role="dialog" aria-modal="true" aria-label="软件更新" onClick={event => event.stopPropagation()}>
         <header className="modal-header"><h2>软件更新</h2><button aria-label="关闭更新" onClick={() => setUpdateOpen(false)}><X size={17} /></button></header>

@@ -34,4 +34,10 @@ contextBridge.exposeInMainWorld('pdfCrossProbeDesktop', {
   setShellIntegration: enabled => ipcRenderer.invoke('desktop:set-shell-integration', Boolean(enabled)),
   openToolWindow: toolId => ipcRenderer.invoke('desktop:open-tool-window', toolId),
   focusSession: sessionId => ipcRenderer.invoke('desktop:focus-session', sessionId),
+  getAccentColor: () => ipcRenderer.invoke('desktop:accent-color'),
+  onAccentColorChange: callback => {
+    const listener = (_event, color) => callback(color)
+    ipcRenderer.on('desktop:accent-color-changed', listener)
+    return () => ipcRenderer.removeListener('desktop:accent-color-changed', listener)
+  },
 })

@@ -2,8 +2,9 @@ import { useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState }
 import type { RefObject } from 'react'
 import { TextLayer } from 'pdfjs-dist'
 import type { PDFPageProxy, RenderTask } from 'pdfjs-dist'
-import { BookOpen, ChevronLeft, ChevronRight, FilePlus2, Hand, Lock, MousePointer2, RotateCw, Scan, X, ZoomIn, ZoomOut } from 'lucide-react'
-import { getPageText, indexPage } from './pdf'
+import { BookOpen, Check, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Copy, FilePlus2, Hand, Lock, MessageSquareText, MousePointer2, Pin, RotateCw, Scan, Search, X, ZoomIn, ZoomOut } from 'lucide-react'
+import { getPageAnnotations, getPageText, indexPage } from './pdf'
+import type { PageAnnotation } from './annotations'
 import InkLayer from './InkLayer'
 import type { InkAction, InkState, InkTool } from './ink'
 import type { DocumentSession, PageIndex } from './pdf'
@@ -20,7 +21,24 @@ export type ColoredMatch = Match & { term: string; color: string }
 export type Navigation = { id: string; documentId: string; term: string; match: Match; preservePosition?: boolean }
 export type PasswordPrompt = { id: string; name: string; incorrect: boolean; attempts: number }
 export type TextSelection = { page: number; start: number; length: number }
-type Rectangle = { left: number; top: number; width: number; height: number; term: string; color: string; start: number; length: number }
+type Rectangle = { left: number; top: number; width: number; height: number; term: string; color: string; start: number; length: number; annotationId?: string }
+type ProjectedAnnotation = { item: PageAnnotation; left: number; top: number; width: number; height: number }
+type ActiveAnnotationCard = {
+  page: number
+  annotation: PageAnnotation
+  pinned: boolean
+  anchor: { left: number; top: number; right: number; bottom: number }
+}
+type SharedAnnotationController = {
+  active: boolean
+  activeCard: { page: number; id: string; pinned: boolean } | null
+  onHotspotEnter: (page: number, annotation: PageAnnotation, element: HTMLElement, clientX: number, clientY: number) => void
+  onHotspotMove: (page: number, annotation: PageAnnotation, element: HTMLElement, clientX: number, clientY: number) => void
+  onHotspotLeave: (page: number, annotation: PageAnnotation) => void
+  onHotspotClick: (page: number, annotation: PageAnnotation, element: HTMLElement) => void
+}
+const hoverSettleDelayMs = 450
+const hoverMoveResetPx = 3
 const maxScale = 32
 const detailPixelBudget = 6000000
 const maxCachedTextDivs = 30000
@@ -30,6 +48,20 @@ type PreparedPage = {
   key: string; index: PageIndex; divs: HTMLElement[]; buffer: HTMLCanvasElement
   layer: HTMLDivElement; width: number; height: number; page: PDFPageProxy; error: string; textReady: boolean
   raster: { precision?: DetailRegion & { buffer: HTMLCanvasElement } }
+}
+
+function projectPdfRect(
+  vp: ReturnType<PDFPageProxy['getViewport']>,
+  rect: [number, number, number, number],
+): { left: number; top: number; width: number; height: number } {
+  const [vx1, vy1] = vp.convertToViewportPoint(rect[0], rect[1]) as [number, number]
+  const [vx2, vy2] = vp.convertToViewportPoint(rect[2], rect[3]) as [number, number]
+  return {
+    left: Math.min(vx1, vx2),
+    top: Math.min(vy1, vy2),
+    width: Math.max(4, Math.abs(vx2 - vx1)),
+    height: Math.max(4, Math.abs(vy2 - vy1)),
+  }
 }
 
 function scheduleIdle(callback: () => void): { type: 'idle' | 'timeout'; handle: number } {
@@ -81,10 +113,18 @@ function preparePage(session: DocumentSession, pageNumber: number, rotation: num
       await new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())))
       abort.signal.throwIfAborted()
     }
-    const unavailable = () => ({ ...base, textReady: true, error: `第 ${pageNumber} 页无法提取文字，仅查看` })
+    const unavailable = async () => {
+      const annotations = await getPageAnnotations(page, session.pdf).catch(() => [])
+      return {
+        ...base,
+        index: { text: '', segments: [], ...(annotations.length ? { annotations } : {}) },
+        textReady: true,
+        error: `第 ${pageNumber} 页无法提取文字，仅查看`,
+      }
+    }
     try {
       const existingIndex = session.pages[pageNumber - 1]
-      if (existingIndex?.error) return unavailable()
+      if (existingIndex?.error) return await unavailable()
       const content = await getPageText(page)
       abort.signal.throwIfAborted()
       if (maxItems !== undefined && content.items.filter(item => 'str' in item).length > maxItems) {
@@ -111,17 +151,17 @@ function preparePage(session: DocumentSession, pageNumber: number, rotation: num
       stagingLayer.style.height = `${viewport.height * textScale}px`
       const index = session.pages[pageNumber - 1] ?? await indexPage(session.pdf, pageNumber, content)
       abort.signal.throwIfAborted()
-      if (index.error) return unavailable()
+      if (index.error) return await unavailable()
       // 命中偏移依赖索引段与文字层逐项对应；不一致时禁用文字层，避免错位。
       const aligned = index.segments.length === textLayer.textDivs.length && !index.segments.some((segment, position) => segment.text !== textLayer!.textContentItemsStr[position])
       const error = aligned ? '' : '文字索引与文字层不一致，本页仅查看，已停止高亮以避免错位'
       if (!aligned) stagingLayer.replaceChildren()
-      return { ...base, index: aligned ? index : { text: '', segments: [] }, divs: aligned ? textLayer.textDivs : [],
+      return { ...base, index: aligned ? index : { text: '', segments: [], ...(index.annotations?.length ? { annotations: index.annotations } : {}) }, divs: aligned ? textLayer.textDivs : [],
         layer: stagingLayer, error, textReady: true }
     } catch (error) {
       if (cancelled || !onPreview) throw error
       console.warn('PDF text layer unavailable:', error)
-      return unavailable()
+      return await unavailable()
     }
   })().catch(error => {
     if (buffer && !published) buffer.width = buffer.height = 0
@@ -134,9 +174,10 @@ type Props = {
   ink: InkState; inkTool: InkTool; onInk: (action: InkAction) => void; onExitInk?: () => void
   slot: number; session: DocumentSession | null; error: string; loading: boolean
   collapsed?: boolean; transitioning?: boolean
-  dimOpacity?: number; autoFitOnLoad?: boolean; rotationTrigger?: number
+  dimOpacity?: number; autoFitOnLoad?: boolean; annotationHoverPreview?: boolean; rotationTrigger?: number
   defaultReadingMode?: ReadingMode; continuousMode?: ReadingMode; restoreView?: ViewSnapshot | null
   embeddedPage?: number; sharedScroll?: RefObject<HTMLDivElement | null>; sharedScale?: number; sharedRotation?: number
+  sharedAnnotationController?: SharedAnnotationController
   parentViewRevision?: number
   offscreen?: boolean
   sharedCache?: RefObject<Map<string, PreparedPage>>; protectedKeys?: Set<string>; previewPixels?: number; precisionPixels?: number
@@ -148,6 +189,7 @@ type Props = {
   onClose?: () => void
   onPasswordSubmit?: (password: string) => void; onPasswordCancel?: () => void
   onTerm: (term: string, selection: TextSelection) => void; onTolerant: (value: boolean) => void
+  onSearchValue?: (term: string) => void
   onViewChange?: (documentId: string, page: number, view?: ViewSnapshot) => void
 }
 
@@ -186,7 +228,19 @@ export default function PdfPane(props: Props) {
   const [viewRevision, setViewRevision] = useState(0)
   const [dragging, setDragging] = useState(false)
   const [handTool, setHandTool] = useState(false)
+  const [annotationMode, setAnnotationMode] = useState(false)
+  const [activeCard, setActiveCard] = useState<ActiveAnnotationCard | null>(null)
+  const activeCardRef = useRef<ActiveAnnotationCard | null>(null)
+  activeCardRef.current = activeCard
+  const [showEmptyFields, setShowEmptyFields] = useState(false)
+  const [copiedTag, setCopiedTag] = useState('')
+  const copiedTimerRef = useRef(0)
+  const [cardPosition, setCardPosition] = useState<{ left: number; top: number; maxHeight: number }>({ left: 16, top: 64, maxHeight: 340 })
+  const hoverTimerRef = useRef(0)
+  const hoverStateRef = useRef<{ page: number; id: string; x: number; y: number } | null>(null)
   const [panning, setPanning] = useState(false)
+  const paneRef = useRef<HTMLElement>(null)
+  const cardRef = useRef<HTMLDivElement>(null)
   const localScrollRef = useRef<HTMLDivElement>(null)
   const scrollRef = props.sharedScroll ?? localScrollRef
   const paperRef = useRef<HTMLDivElement>(null)
@@ -295,8 +349,84 @@ export default function PdfPane(props: Props) {
     if (old.raster.precision) { old.raster.precision.buffer.width = 0; old.raster.precision.buffer.height = 0; old.raster.precision = undefined }
   }
 
+  function clearHoverTimer() {
+    if (hoverTimerRef.current) {
+      window.clearTimeout(hoverTimerRef.current)
+      hoverTimerRef.current = 0
+    }
+    hoverStateRef.current = null
+  }
+
+  function measureHotspotAnchor(element: HTMLElement) {
+    const pane = paneRef.current
+    const box = element.getBoundingClientRect()
+    if (!pane) return { left: box.left, top: box.top, right: box.right, bottom: box.bottom }
+    const origin = pane.getBoundingClientRect()
+    return {
+      left: box.left - origin.left,
+      top: box.top - origin.top,
+      right: box.right - origin.left,
+      bottom: box.bottom - origin.top,
+    }
+  }
+
+  function scheduleHoverPreview(targetPage: number, annotation: PageAnnotation, element: HTMLElement, clientX: number, clientY: number) {
+    if (props.annotationHoverPreview === false || activeCardRef.current?.pinned) return
+    clearHoverTimer()
+    hoverStateRef.current = { page: targetPage, id: annotation.id, x: clientX, y: clientY }
+    hoverTimerRef.current = window.setTimeout(() => {
+      hoverTimerRef.current = 0
+      if (props.annotationHoverPreview === false || activeCardRef.current?.pinned || !element.isConnected) return
+      setShowEmptyFields(false)
+      setCopiedTag('')
+      setActiveCard({ page: targetPage, annotation, pinned: false, anchor: measureHotspotAnchor(element) })
+    }, hoverSettleDelayMs)
+  }
+
+  const effectiveAnnotationMode = props.sharedAnnotationController
+    ? props.sharedAnnotationController.active
+    : (annotationMode && tool.mode === 'read' && !handTool && Boolean(session))
+
+  const annotationController: SharedAnnotationController = props.sharedAnnotationController ?? {
+    active: effectiveAnnotationMode,
+    activeCard: activeCard ? { page: activeCard.page, id: activeCard.annotation.id, pinned: activeCard.pinned } : null,
+    onHotspotEnter(targetPage, annotation, element, clientX, clientY) {
+      scheduleHoverPreview(targetPage, annotation, element, clientX, clientY)
+    },
+    onHotspotMove(targetPage, annotation, element, clientX, clientY) {
+      if (activeCardRef.current?.pinned) return
+      if (activeCardRef.current?.page === targetPage && activeCardRef.current.annotation.id === annotation.id) return
+      const pending = hoverStateRef.current
+      if (!pending || pending.page !== targetPage || pending.id !== annotation.id || Math.hypot(clientX - pending.x, clientY - pending.y) > hoverMoveResetPx) {
+        scheduleHoverPreview(targetPage, annotation, element, clientX, clientY)
+      }
+    },
+    onHotspotLeave(targetPage, annotation) {
+      if (hoverStateRef.current?.page === targetPage && hoverStateRef.current.id === annotation.id) clearHoverTimer()
+      const current = activeCardRef.current
+      if (current && !current.pinned && current.page === targetPage && current.annotation.id === annotation.id) {
+        setActiveCard(null)
+      }
+    },
+    onHotspotClick(targetPage, annotation, element) {
+      if (suppressClick.current) return
+      clearHoverTimer()
+      const current = activeCardRef.current
+      if (current?.pinned && current.page === targetPage && current.annotation.id === annotation.id) {
+        setActiveCard(null)
+        return
+      }
+      if (current?.annotation.id !== annotation.id || current?.page !== targetPage) {
+        setShowEmptyFields(false)
+        setCopiedTag('')
+      }
+      setActiveCard({ page: targetPage, annotation, pinned: true, anchor: measureHotspotAnchor(element) })
+    },
+  }
+
   function changeReadingMode(mode: ReadingMode) {
     if (mode === readingMode) return
+    clearHoverTimer(); setActiveCard(null)
     activeZoom.current = null; zoomAnchor.current = null
     pendingView.current = captureView()
     if (pendingView.current) pendingView.current.mode = mode
@@ -310,6 +440,8 @@ export default function PdfPane(props: Props) {
 
   function goToPage(number: number, edge: 'top' | 'bottom' = 'top') {
     const next = Math.max(1, Math.min(session?.pdf.numPages ?? 1, number))
+    clearHoverTimer()
+    if (readingMode !== 'continuous-scroll' && next !== pageNumber) setActiveCard(null)
     pendingView.current = null; activeZoom.current = null; zoomAnchor.current = null
     if (readingMode === 'continuous-scroll') {
       const target = layoutRef.current[next - 1]
@@ -355,6 +487,7 @@ export default function PdfPane(props: Props) {
     setScale(initialScale); setRotation(initialRotation)
     if (view) setReadingMode(view.mode)
     setRectangles([]); setRendered(null)
+    clearHoverTimer(); setActiveCard(null); setShowEmptyFields(false); setCopiedTag('')
     setBusy(false); setDetailBusy(false); setRenderError(''); setPanning(false)
     panStart.current = null; pointerStart.current = null; zoomAnchor.current = null; activeZoom.current = null
     committedFlow.current = { documentId: session?.id ?? '', scale: initialScale, rotation: initialRotation, mode: initialMode, layout: [] }
@@ -454,6 +587,78 @@ export default function PdfPane(props: Props) {
     releaseUnpublishedCommitted(committedPage.current)
     committedPage.current = null; committedKey.current = ''; committedBuffer.current = null
   }, [props.sharedCache])
+
+  useEffect(() => {
+    if (props.embeddedPage || (!activeCard && !effectiveAnnotationMode)) return
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || props.collapsed) return
+      if (document.querySelector('.modal-backdrop, .guide-spotlight-overlay, .toolbox-popover')) return
+      if (activeCardRef.current) {
+        event.preventDefault()
+        event.stopPropagation()
+        clearHoverTimer()
+        setActiveCard(null)
+        return
+      }
+      if (effectiveAnnotationMode) {
+        event.preventDefault()
+        event.stopPropagation()
+        clearHoverTimer()
+        setAnnotationMode(false)
+      }
+    }
+    window.addEventListener('keydown', onKeyDown, true)
+    return () => window.removeEventListener('keydown', onKeyDown, true)
+  }, [props.embeddedPage, activeCard, effectiveAnnotationMode, props.collapsed])
+
+  useEffect(() => {
+    if (props.annotationHoverPreview !== false) return
+    clearHoverTimer()
+    if (activeCardRef.current && !activeCardRef.current.pinned) setActiveCard(null)
+  }, [props.annotationHoverPreview])
+
+  useEffect(() => () => {
+    clearHoverTimer()
+    window.clearTimeout(copiedTimerRef.current)
+  }, [])
+
+  useLayoutEffect(() => {
+    if (props.embeddedPage || !activeCard || !paneRef.current || !scrollRef.current) return
+    const pane = paneRef.current
+    const scroll = scrollRef.current
+    const paneRect = pane.getBoundingClientRect()
+    const scrollRect = scroll.getBoundingClientRect()
+    const minLeft = scrollRect.left - paneRect.left + 10
+    const maxRight = scrollRect.left - paneRect.left + scroll.clientWidth - 10
+    const minTop = scrollRect.top - paneRect.top + 10
+    const maxBottom = scrollRect.top - paneRect.top + scroll.clientHeight - 10
+
+    let anchor = activeCard.anchor
+    const liveHotspot = scroll.querySelector<HTMLElement>(`.paper[data-page="${activeCard.page}"] .annot-hotspot[data-annot-id="${CSS.escape(activeCard.annotation.id)}"]`)
+    if (liveHotspot) {
+      anchor = measureHotspotAnchor(liveHotspot)
+    }
+    const cardWidth = cardRef.current?.offsetWidth || 356
+    const cardHeight = cardRef.current?.offsetHeight || 220
+    const maxHeight = Math.max(140, Math.floor(maxBottom - minTop))
+
+    let left = anchor.right + 10
+    if (left + cardWidth > maxRight) {
+      if (anchor.left - 10 - cardWidth >= minLeft) left = anchor.left - 10 - cardWidth
+      else left = Math.max(minLeft, Math.min(maxRight - cardWidth, anchor.left))
+    }
+    left = Math.max(minLeft, left)
+
+    const effectiveHeight = Math.min(cardHeight, maxHeight)
+    const top = Math.max(minTop, Math.min(Math.max(minTop, maxBottom - effectiveHeight), anchor.top))
+    setCardPosition(prev => (
+      Math.abs(prev.left - left) < 0.5 &&
+      Math.abs(prev.top - top) < 0.5 &&
+      Math.abs(prev.maxHeight - maxHeight) < 0.5
+        ? prev
+        : { left, top, maxHeight }
+    ))
+  }, [props.embeddedPage, activeCard, showEmptyFields, scale, rotation, pageNumber, viewRevision])
 
   useEffect(() => {
     setPassword('')
@@ -656,7 +861,13 @@ export default function PdfPane(props: Props) {
     const measuredScale = displayedScale.current
     const next: Rectangle[] = []
     const segments = rendered.index.segments
+    let annotViewport: ReturnType<PDFPageProxy['getViewport']> | null = null
     for (const match of matches.byPage.get(pageNumber) ?? noMatches) {
+      if (match.annotationRect) {
+        annotViewport ??= rendered.page.getViewport({ scale: 1, rotation: (rendered.page.rotate + rotation) % 360 })
+        next.push({ ...match, ...projectPdfRect(annotViewport, match.annotationRect) })
+        continue
+      }
       let low = 0, high = segments.length
       while (low < high) {
         const mid = (low + high) >>> 1
@@ -689,7 +900,7 @@ export default function PdfPane(props: Props) {
       })
     }
     setRectangles(next)
-  }, [rendered, matches, pageNumber, renderKey])
+  }, [rendered, matches, pageNumber, renderKey, rotation])
 
   useLayoutEffect(() => {
     if (props.embeddedPage) return
@@ -756,7 +967,7 @@ export default function PdfPane(props: Props) {
     if (navigation.preservePosition) { lastNavigation.current = navigation.id; return }
     const scroll = scrollRef.current
     if (props.collapsed || !scroll || scroll.clientWidth < 1 || scroll.clientHeight < 1) return
-    const target = rectangles.find(rect => rect.start === navigation.match.start && rect.length === navigation.match.length && rect.term === navigation.term)
+    const target = rectangles.find(rect => rect.start === navigation.match.start && rect.length === navigation.match.length && rect.annotationId === navigation.match.annotationId && rect.term === navigation.term)
     if (!target) return
     const paddingLeft = Number.parseFloat(getComputedStyle(scroll).paddingLeft)
     const paddingTop = Number.parseFloat(getComputedStyle(scroll).paddingTop)
@@ -788,6 +999,8 @@ export default function PdfPane(props: Props) {
       })
     }
     const onScroll = () => {
+      clearHoverTimer()
+      if (activeCardRef.current && !activeCardRef.current.pinned) setActiveCard(null)
       if (readingMode === 'continuous-scroll') invalidate()
       if (!reportTimer) reportTimer = window.setTimeout(() => {
         reportTimer = 0; setViewRevision(value => value + 1); reportView()
@@ -1131,6 +1344,25 @@ export default function PdfPane(props: Props) {
     }
   }
 
+  const projectedAnnotations = useMemo((): ProjectedAnnotation[] => {
+    if (!rendered || rendered.key !== renderKey || !rendered.index.annotations?.length) return []
+    const vp = rendered.page.getViewport({ scale: 1, rotation: (rendered.page.rotate + rotation) % 360 })
+    return rendered.index.annotations.map(item => ({ item, ...projectPdfRect(vp, item.rect) }))
+  }, [rendered, renderKey, rotation])
+
+  const currentPageAnnotationCount = rendered?.key === renderKey
+    ? (rendered.index.annotations?.length ?? 0)
+    : (session?.pages[pageNumber - 1]?.annotations?.length ?? 0)
+
+  async function copyAnnotationText(tag: string, value: string) {
+    try {
+      await navigator.clipboard.writeText(value)
+      window.clearTimeout(copiedTimerRef.current)
+      setCopiedTag(tag)
+      copiedTimerRef.current = window.setTimeout(() => setCopiedTag(''), 1500)
+    } catch { /* ignore clipboard errors */ }
+  }
+
   const paper = <div className="paper" ref={paperRef} data-page={pageNumber}>
     <div className="page-content" ref={contentRef}><canvas ref={canvasRef} className="base-canvas" /></div>
     <canvas ref={detailRef} className="detail-canvas" style={{ display: 'none' }} />
@@ -1141,16 +1373,52 @@ export default function PdfPane(props: Props) {
       </mask></defs><rect width="100%" height="100%" fill={`rgba(0,0,0,${props.dimOpacity ?? 0.62})`} mask={`url(#mask-${slot}-${pageNumber})`} />
     </svg>}
     <div className="highlight-layer">{rectangles.map((rect, index) => <div key={index} data-term={rect.term}
-      data-start={rect.start} data-length={rect.length} className={`hit-rectangle ${navigation?.match.page === pageNumber && navigation?.match.start === rect.start && navigation?.match.length === rect.length && navigation?.term === rect.term ? 'current-hit' : ''}`}
+      data-start={rect.start} data-length={rect.length} data-annotation-hit={rect.annotationId}
+      className={`hit-rectangle ${navigation?.match.page === pageNumber && navigation?.match.start === rect.start && navigation?.match.length === rect.length && navigation?.match.annotationId === rect.annotationId && navigation?.term === rect.term ? 'current-hit' : ''}`}
       style={{ left: rect.left * scale, top: rect.top * scale, width: rect.width * scale, height: rect.height * scale, borderColor: rect.color, background: `${rect.color}30` }} />)}</div>
+    {annotationController.active && projectedAnnotations.length > 0 && <div className="annotation-layer" data-annotation-count={projectedAnnotations.length}>
+      {projectedAnnotations.map(({ item, left, top, width, height }) => {
+        const isCurrentCard = annotationController.activeCard?.page === pageNumber && annotationController.activeCard.id === item.id
+        const isPinnedCard = Boolean(isCurrentCard && annotationController.activeCard?.pinned)
+        const isSearchHit = navigation?.match.page === pageNumber && navigation?.match.annotationId === item.id
+        return <button
+          key={item.id}
+          type="button"
+          className={`annot-hotspot ${isCurrentCard ? 'is-active' : ''} ${isPinnedCard ? 'is-pinned' : ''} ${isSearchHit ? 'is-search-hit' : ''}`}
+          data-annot-id={item.id}
+          aria-label={item.title ? `元件注释 ${item.title}` : item.kind === 'component-params' ? '查看元件参数' : '查看图纸批注'}
+          aria-expanded={isCurrentCard}
+          style={{ left: left * scale, top: top * scale, width: width * scale, height: height * scale }}
+          onPointerEnter={event => annotationController.onHotspotEnter(pageNumber, item, event.currentTarget, event.clientX, event.clientY)}
+          onPointerMove={event => annotationController.onHotspotMove(pageNumber, item, event.currentTarget, event.clientX, event.clientY)}
+          onPointerLeave={() => annotationController.onHotspotLeave(pageNumber, item)}
+          onClick={event => {
+            event.stopPropagation()
+            annotationController.onHotspotClick(pageNumber, item, event.currentTarget)
+          }}
+        />
+      })}
+    </div>}
     {session && rendered?.key === renderKey && (tool.mode !== 'read' || props.ink.strokes.length > 0) &&
       <InkLayer key={renderKey} page={rendered.page} rotation={rotation} tool={tool} strokes={props.ink.strokes} edit={props.onInk} />}
   </div>
   if (props.embeddedPage) return paper
 
-  return <section className={`pdf-pane ${dragging ? 'drop-active' : ''} ${props.collapsed ? 'is-collapsed' : ''} ${props.transitioning ? 'is-transitioning' : ''}`}
+  const cardAnnotation = activeCard?.annotation ?? null
+  const nonEmptyFields = cardAnnotation?.fields.filter(field => field.value.trim().length > 0) ?? []
+  const emptyFieldCount = cardAnnotation ? cardAnnotation.fields.length - nonEmptyFields.length : 0
+  const displayedFields = cardAnnotation
+    ? (showEmptyFields || nonEmptyFields.length === 0 ? cardAnnotation.fields : nonEmptyFields)
+    : []
+  const copyAllPayload = cardAnnotation
+    ? (cardAnnotation.kind === 'component-params'
+        ? displayedFields.map(field => `${field.key}: ${field.value}`).join('\n')
+        : cardAnnotation.rawLines.join('\n'))
+    : ''
+
+  return <section ref={paneRef} className={`pdf-pane ${dragging ? 'drop-active' : ''} ${props.collapsed ? 'is-collapsed' : ''} ${props.transitioning ? 'is-transitioning' : ''}`}
     data-slot={slot} data-rotation={rotation} inert={props.collapsed || undefined}
-    data-reading-mode={readingMode}
+    data-reading-mode={readingMode} data-annotation-mode={effectiveAnnotationMode ? 'on' : 'off'}
     onPointerDownCapture={() => props.onActivate?.()}
     onDragOver={event => { event.preventDefault(); setDragging(true) }}
     onDragLeave={event => { if (!event.currentTarget.contains(event.relatedTarget as Node)) setDragging(false) }}
@@ -1211,7 +1479,33 @@ export default function PdfPane(props: Props) {
       <button title="顺时针旋转 90°" disabled={!session} onClick={() => { activeZoom.current = null; zoomAnchor.current = null; pendingView.current = captureView(); setRotation(value => (value + 90) % 360) }}><RotateCw size={17} /></button>
       <button title="连续阅读" aria-label={`文档 ${slot === 0 ? 'A' : 'B'} 连续阅读`} aria-pressed={readingMode !== 'off'} disabled={!session}
         onClick={() => changeReadingMode(readingMode === 'off' ? props.continuousMode ?? 'continuous-scroll' : 'off')}><BookOpen size={17} /></button>
-      <button title={handTool ? '文字选择' : '抓手平移'} aria-pressed={handTool && tool.mode === 'read'} onClick={() => { if (tool.mode !== 'read') props.onExitInk?.(); setHandTool(value => !value) }}>{handTool ? <MousePointer2 size={17} /> : <Hand size={17} />}</button>
+      <button title={handTool ? '文字选择' : '抓手平移'} aria-pressed={handTool && tool.mode === 'read'} onClick={() => {
+        if (tool.mode !== 'read') props.onExitInk?.()
+        setHandTool(value => {
+          const next = !value
+          if (next) { clearHoverTimer(); setActiveCard(null); setAnnotationMode(false) }
+          return next
+        })
+      }}>{handTool ? <MousePointer2 size={17} /> : <Hand size={17} />}</button>
+      <button type="button" className="annot-mode-btn"
+        title={effectiveAnnotationMode ? '退出元件注释查看 (Esc)' : currentPageAnnotationCount > 0 ? `查看元件注释（本页 ${currentPageAnnotationCount} 处）` : '查看元件注释'}
+        aria-label={`文档 ${slot === 0 ? 'A' : 'B'} 元件注释`}
+        aria-pressed={effectiveAnnotationMode}
+        disabled={!session}
+        onClick={() => {
+          const next = !effectiveAnnotationMode
+          if (next) {
+            if (tool.mode !== 'read') props.onExitInk?.()
+            if (handTool) setHandTool(false)
+          } else {
+            clearHoverTimer()
+            setActiveCard(null)
+          }
+          setAnnotationMode(next)
+        }}>
+        <MessageSquareText size={16} />
+        {currentPageAnnotationCount > 0 && <span className="annot-count-badge">{currentPageAnnotationCount > 99 ? '99+' : currentPageAnnotationCount}</span>}
+      </button>
       <label className="tolerance"><input type="checkbox" checked={props.tolerant} onChange={event => props.onTolerant(event.target.checked)} />强制容错</label>
     </div>
     {props.samples.length > 0 && <div className="sample-bar"><select aria-label={`文档 ${slot === 0 ? 'A' : 'B'} 样本`} value="" onChange={event => props.onSample(event.target.value)}>
@@ -1243,7 +1537,13 @@ export default function PdfPane(props: Props) {
       }}
       onPointerCancel={() => { panStart.current = null; setPanning(false) }}
       onLostPointerCapture={() => { panStart.current = null; setPanning(false) }}
-      onAuxClick={event => { if (event.button === 1) event.preventDefault() }}>
+      onAuxClick={event => { if (event.button === 1) event.preventDefault() }}
+      onClick={event => {
+        if (suppressClick.current || !activeCardRef.current?.pinned) return
+        if (!(event.target as HTMLElement).closest('.annot-hotspot')) {
+          setActiveCard(null)
+        }
+      }}>
       {!session ? (props.passwordPrompt ? <div className="empty-pane">
         <form className="password-card" autoComplete="off" onSubmit={event => {
           event.preventDefault()
@@ -1265,6 +1565,7 @@ export default function PdfPane(props: Props) {
           {mountedPages.map(number => layout[number - 1]).filter(Boolean).map(page => <div key={page.page} className="page-slot" data-flow-page={page.page} style={{ width: page.width, height: page.height, top: page.top }}>
             <PdfPane {...props} embeddedPage={page.page} sharedScroll={scrollRef}
               sharedScale={scale} sharedRotation={rotation} sharedCache={pageCache} protectedKeys={protectedKeys}
+              sharedAnnotationController={annotationController}
               parentViewRevision={viewRevision}
               offscreen={!visible.includes(page.page)}
               previewPixels={Math.floor(6000000 / Math.max(3, mountedPages.length))}
@@ -1273,6 +1574,68 @@ export default function PdfPane(props: Props) {
           </div>)}
         </div> : paper}
     </div>
+    {activeCard && cardAnnotation && effectiveAnnotationMode && <div
+      ref={cardRef}
+      className={`annot-card ${activeCard.pinned ? 'is-pinned' : 'is-preview'}`}
+      role="dialog"
+      aria-label={cardAnnotation.title ? `元件参数 ${cardAnnotation.title}` : cardAnnotation.kind === 'component-params' ? '元件参数详情' : '图纸批注详情'}
+      data-pinned={activeCard.pinned ? 'true' : 'false'}
+      style={{ left: cardPosition.left, top: cardPosition.top, maxHeight: cardPosition.maxHeight }}>
+      <header className="annot-card-header">
+        <div className="annot-card-title">
+          <MessageSquareText size={14} className="annot-card-icon" />
+          <strong>{cardAnnotation.title ? `${cardAnnotation.kind === 'component-params' ? '元件参数' : '批注'} · ${cardAnnotation.title}` : (cardAnnotation.kind === 'component-params' ? '元件参数' : '图纸批注')}</strong>
+          <span className={`annot-pin-badge ${activeCard.pinned ? 'is-pinned' : ''}`}>
+            {activeCard.pinned ? <><Pin size={11} />已固定</> : '点击元件固定'}
+          </span>
+        </div>
+        {activeCard.pinned && <div className="annot-card-header-actions">
+          {copyAllPayload && <button type="button" className="annot-mini-btn" aria-label="复制全部参数" title="复制当前展示的全部内容"
+            onClick={() => void copyAnnotationText('__all__', copyAllPayload)}>
+            {copiedTag === '__all__' ? <><Check size={12} /><span>已复制</span></> : <><Copy size={12} /><span>复制全部</span></>}
+          </button>}
+          <button type="button" className="annot-close-btn" aria-label="关闭注释卡片" title="关闭 (Esc)"
+            onClick={() => setActiveCard(null)}><X size={14} /></button>
+        </div>}
+      </header>
+      <div className="annot-card-body">
+        {cardAnnotation.kind === 'component-params' ? (
+          <div className="annot-field-list">
+            {displayedFields.map((field, idx) => {
+              const hasValue = field.value.trim().length > 0
+              const rowTag = `row-${idx}`
+              return <div key={`${field.key}-${idx}`} className={`annot-field-row ${hasValue ? '' : 'is-empty'}`}>
+                <span className="annot-field-key" title={field.key}>{field.key}</span>
+                <span className="annot-field-val">{hasValue ? field.value : '—'}</span>
+                {activeCard.pinned && hasValue && <span className="annot-row-actions">
+                  <button type="button" className="annot-row-btn" aria-label={`复制 ${field.key}`} title={`复制 ${field.key}`}
+                    onClick={() => void copyAnnotationText(rowTag, field.value)}>
+                    {copiedTag === rowTag ? <Check size={12} /> : <Copy size={12} />}
+                  </button>
+                  {props.onSearchValue && <button type="button" className="annot-row-btn" aria-label={`搜索 ${field.key}`} title={`将「${field.value}」加入左侧联动搜索`}
+                    onClick={() => props.onSearchValue?.(field.value)}>
+                    <Search size={12} />
+                  </button>}
+                </span>}
+              </div>
+            })}
+          </div>
+        ) : (
+          <div className="annot-note-text">{cardAnnotation.rawLines.join('\n')}</div>
+        )}
+      </div>
+      {cardAnnotation.kind === 'component-params' && emptyFieldCount > 0 && nonEmptyFields.length > 0 && (
+        <footer className="annot-card-footer">
+          {activeCard.pinned ? (
+            <button type="button" className="annot-empty-toggle" onClick={() => setShowEmptyFields(v => !v)}>
+              {showEmptyFields ? <><ChevronUp size={13} />隐藏空字段</> : <><ChevronDown size={13} />显示空字段 ({emptyFieldCount})</>}
+            </button>
+          ) : (
+            <span className="annot-preview-hint">已折叠 {emptyFieldCount} 项空字段 · 点击元件可复制或展开</span>
+          )}
+        </footer>
+      )}
+    </div>}
     <footer className="pane-status"><span className={busy || detailBusy || props.loading || props.passwordPrompt || (session && !session.ready) ? 'status-dot working' : 'status-dot'} />
       <span>{busy ? '渲染中' : detailBusy ? '精绘中' : props.passwordPrompt ? '等待输入密码' : session ? session.ready ? session.indexFailures ? `文字索引完成 · ${session.indexFailures} 页无法提取文字` : session.search.hasText ? `文字索引完成 · ${session.pdf.numPages} 页` : '无可提取文字 · 仅查看' : `索引中 ${session.indexed}/${session.pdf.numPages}` : '未加载'}</span>
       <span>{session?.ready ? `${matches.count} 处命中` : ''}</span>

@@ -4,7 +4,7 @@ import { after, afterEach, before, beforeEach, test } from 'node:test'
 import { mkdirSync } from 'node:fs'
 import { createServer } from 'vite'
 import { chromium } from 'playwright-core'
-import { beginText, degrees, endText, moveText, PDFDocument, PDFHexString, popGraphicsState, pushGraphicsState,
+import { beginText, degrees, endText, moveText, PDFDocument, PDFHexString, PDFName, PDFString, popGraphicsState, pushGraphicsState,
   setFontAndSize, setTextRenderingMode, showText, StandardFonts, TextRenderingMode } from 'pdf-lib'
 import { encryptedPdf } from './encrypted-fixture.mjs'
 
@@ -1383,12 +1383,25 @@ test('settings dialog, theme switch, sidebar collapse, pane swap, 90deg rotation
   await dialog.waitFor()
   await dialog.getByRole('radio', { name: '暗黑 CAD' }).click()
   assert.equal(await page.evaluate(() => document.documentElement.dataset.theme), 'dark')
+  await dialog.getByRole('radio', { name: /Windows 11/ }).click()
+  assert.equal(await page.evaluate(() => document.documentElement.dataset.style), 'win11')
+  assert.equal(await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue('--accent').trim()), '#60cdff')
+  await dialog.getByRole('radio', { name: /Material You/ }).click()
+  assert.equal(await page.evaluate(() => document.documentElement.dataset.style), 'material_you')
+  assert.equal(await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue('--accent').trim()), '#d0bcff')
+  await dialog.getByRole('radio', { name: /Catppuccin/ }).click()
+  assert.equal(await page.evaluate(() => document.documentElement.dataset.style), 'catppuccin')
+  await dialog.getByRole('radio', { name: /护眼暖纸/ }).click()
+  assert.equal(await page.evaluate(() => document.documentElement.dataset.style), 'solarized')
   await dialog.getByLabel('聚光灯遮罩浓度').fill('75')
   await dialog.getByLabel('聚光灯遮罩浓度').dispatchEvent('change')
   assert.ok((await dialog.textContent()).includes('从资源管理器打开 PDF 时每次选择工作区'))
   assert.equal(await dialog.locator('[aria-label="外部打开面板分配策略"]').count(), 0)
   await dialog.getByRole('radio', { name: '浅色清爽' }).click()
   assert.equal(await page.evaluate(() => document.documentElement.dataset.theme), 'light')
+  assert.equal(await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue('--bg').trim()), '#fdf6e3')
+  await dialog.getByRole('radio', { name: /经典工程/ }).click()
+  assert.equal(await page.evaluate(() => document.documentElement.dataset.style), 'classic')
   await dialog.getByRole('button', { name: '关闭设置' }).click()
   assert.equal(await dialog.count(), 0)
 })
@@ -1579,4 +1592,153 @@ test('top-right toolbox icon opens independent tool windows and cross-probes BOM
   await bomPage.getByText('SY8089A').first().waitFor({ timeout: 15000 })
   assert.ok((await bomPage.textContent('body')).includes('49.9 kΩ'))
   await bomPage.close()
+})
+
+test('Smart PDF component annotations support toolbar mode, hover dwell settle, click-to-pin smart card, and optional search', { timeout: 60000 }, async () => {
+  const pdfLiteral = value => PDFString.of(value.replaceAll('\\', '\\\\').replaceAll('(', '\\(').replaceAll(')', '\\)'))
+  const schDoc = await PDFDocument.create()
+  const font = await schDoc.embedFont(StandardFonts.Helvetica)
+  const schPage = schDoc.addPage([640, 800])
+  schPage.drawText('CR1', { x: 110, y: 615, size: 13, font })
+  schPage.drawText('RR3', { x: 240, y: 615, size: 13, font })
+
+  const capMenuJs = 'function ShowCompProps_CAP001(){var sChoice = app.popUpMenu("Comment: \\u7247\\u5F0F\\u9676\\u74F7\\u7535\\u5BB9,MC,50V,100pF,\\u00B15%,NPO,0201,SMD,TP","Component Kind: Standard","Footprint: C0201","Ibis Model: ","Library Name: D_Cap.SchLib","Library Reference: 004.003.0000016-D","Simulation: ");}'
+  const jsActionRef = schDoc.context.register(schDoc.context.obj({
+    S: PDFName.of('JavaScript'),
+    JS: pdfLiteral(capMenuJs),
+  }))
+  const jsNamesRef = schDoc.context.register(schDoc.context.obj({
+    Names: [pdfLiteral('ShowCompProps_CAP001'), jsActionRef],
+  }))
+  schDoc.catalog.set(PDFName.of('Names'), schDoc.context.register(schDoc.context.obj({ JavaScript: jsNamesRef })))
+
+  const capLinkRef = schDoc.context.register(schDoc.context.obj({
+    Type: PDFName.of('Annot'),
+    Subtype: PDFName.of('Link'),
+    Rect: [100, 595, 165, 645],
+    Border: [0, 0, 0],
+    A: { S: PDFName.of('JavaScript'), JS: pdfLiteral('ShowCompProps_CAP001();') },
+  }))
+  const noteRef = schDoc.context.register(schDoc.context.obj({
+    Type: PDFName.of('Annot'),
+    Subtype: PDFName.of('Square'),
+    Rect: [230, 595, 295, 645],
+    T: pdfLiteral('HW Review'),
+    Contents: pdfLiteral('Keep decoupling close to DDR pin'),
+  }))
+  schPage.node.set(PDFName.of('Annots'), schDoc.context.obj([capLinkRef, noteRef]))
+  const schBuffer = Buffer.from(await schDoc.save())
+
+  const pcbDoc = await PDFDocument.create()
+  const pcbFont = await pcbDoc.embedFont(StandardFonts.Helvetica)
+  const pcbPage = pcbDoc.addPage([640, 800])
+  pcbPage.drawText('CR1 004.003.0000016-D', { x: 120, y: 500, size: 13, font: pcbFont })
+  const pcbBuffer = Buffer.from(await pcbDoc.save())
+
+  await page.evaluate(() => {
+    window.__copiedValues = []
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText: async text => { window.__copiedValues.push(text) } },
+    })
+  })
+
+  await upload(page, 0, schBuffer, 'smart-schematic.pdf')
+  await upload(page, 1, pcbBuffer, 'pcb-bom.pdf')
+
+  const paneA = page.locator('[data-slot="0"]')
+  const annotBtn = paneA.getByRole('button', { name: '文档 A 元件注释', exact: true })
+  await page.waitForFunction(() => document.querySelector('[data-slot="0"] .annot-count-badge')?.textContent === '2')
+
+  // Default mode: clicking CR1 text inside the annotation rectangle still cross-probes CR1 without opening popups.
+  await paneA.locator('.textLayer span').filter({ hasText: /^CR1$/ }).click()
+  await page.waitForFunction(() => document.querySelector('[data-position="1:CR1"]')?.textContent === '1 / 1')
+  assert.equal(await paneA.locator('.annot-card').count(), 0)
+
+  // Turn on toolbar annotation mode.
+  await annotBtn.click()
+  assert.equal(await paneA.getAttribute('data-annotation-mode'), 'on')
+  assert.equal(await paneA.locator('.annot-hotspot').count(), 2)
+
+  // Hover dwell settle: quick hover (< 450ms) does NOT flash a card; settling >= 450ms previews it.
+  const capHotspot = paneA.locator('.annot-hotspot').first()
+  const box = await capHotspot.boundingBox()
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2)
+  await page.evaluate(() => new Promise(resolve => setTimeout(resolve, 140)))
+  assert.equal(await paneA.locator('.annot-card').count(), 0, 'Card must not flash immediately on brief hover')
+
+  await paneA.locator('.annot-card.is-preview').waitFor({ timeout: 2000 })
+  assert.equal(await capHotspot.evaluate(el => getComputedStyle(el).backgroundColor), 'rgba(0, 0, 0, 0)', 'Hovered annotation hotspot must stay transparent')
+  const previewText = await paneA.locator('.annot-card').textContent()
+  assert.ok(previewText.includes('片式陶瓷电容,MC,50V,100pF'))
+  assert.ok(previewText.includes('004.003.0000016-D'))
+  assert.ok(!previewText.includes('Ibis Model'), 'Empty fields are hidden by default')
+  assert.ok(previewText.includes('已折叠 2 项空字段'))
+
+  // Moving pointer away dismisses unpinned preview immediately.
+  await page.mouse.move(box.x - 30, box.y - 30)
+  await page.waitForFunction(() => !document.querySelector('[data-slot="0"] .annot-card'))
+
+  // Clicking pins immediately (0ms), allows expanding empty fields, copying value, and pushing to cross-probe search.
+  await capHotspot.click()
+  const pinnedCard = paneA.locator('.annot-card.is-pinned')
+  await pinnedCard.waitFor()
+  await pinnedCard.getByRole('button', { name: /显示空字段/ }).click()
+  assert.ok((await pinnedCard.textContent()).includes('Ibis Model'))
+  assert.ok((await pinnedCard.textContent()).includes('Simulation'))
+
+  await pinnedCard.getByRole('button', { name: '复制 Library Reference', exact: true }).click()
+  assert.deepEqual(await page.evaluate(() => window.__copiedValues), ['004.003.0000016-D'])
+
+  await pinnedCard.getByRole('button', { name: '搜索 Library Reference', exact: true }).click()
+  await page.waitForFunction(() => document.querySelector('[data-position="1:004.003.0000016-D"]')?.textContent === '1 / 1')
+  // Optional annotation search is off by default: slot A reports 未命中 until enabled.
+  const mpnTerm = page.locator('.term-result').filter({ hasText: '004.003.0000016-D' })
+  assert.ok((await mpnTerm.locator('.document-result').first().textContent()).includes('未命中'))
+
+  // Enable optional "含元件注释" checkbox -> slot A immediately matches and highlights the component rectangle.
+  await page.locator('.search-annot-toggle input[type="checkbox"]').check()
+  await page.waitForFunction(() => document.querySelector('[data-position="0:004.003.0000016-D"]')?.textContent === '1 / 1')
+  assert.equal(await paneA.locator('.hit-rectangle.current-hit[data-annotation-hit]').count(), 1)
+
+  // Escape unpins card first, second Escape exits annotation mode; 90deg rotation keeps annotation search hit aligned.
+  await page.keyboard.press('Escape')
+  assert.equal(await paneA.locator('.annot-card').count(), 0)
+  assert.equal(await paneA.getAttribute('data-annotation-mode'), 'on')
+  await page.keyboard.press('Escape')
+  assert.equal(await paneA.getAttribute('data-annotation-mode'), 'off')
+
+  await paneA.getByTitle('顺时针旋转 90°').click()
+  await page.waitForFunction(() => document.querySelector('[data-slot="0"]')?.getAttribute('data-rotation') === '90')
+  const rotatedHit = await paneA.locator('.hit-rectangle.current-hit[data-annotation-hit]').boundingBox()
+  assert.ok(rotatedHit && Math.abs(rotatedHit.width - 50) < 3 && Math.abs(rotatedHit.height - 65) < 3)
+
+  // First-run onboarding guide modal lets user pick click-only mode, saves once, and does not reappear on reload.
+  const guideTab = await context.newPage()
+  try {
+    await guideTab.goto(`${url}?guide=1`)
+    const guideDialog = guideTab.getByRole('dialog', { name: '新功能使用引导' })
+    await guideDialog.waitFor()
+    assert.equal(await guideTab.locator('.guide-spotlight-ring').count(), 1)
+    assert.equal(await guideDialog.locator('.guide-arrow').count(), 1)
+    await guideDialog.getByRole('radio', { name: /仅点击元件弹出/ }).click()
+    await guideDialog.getByRole('button', { name: '保存偏好并开始使用' }).click()
+    assert.equal(await guideDialog.count(), 0)
+    await guideTab.reload()
+    assert.equal(await guideTab.getByRole('dialog', { name: '新功能使用引导' }).count(), 0, 'Guide must not reappear once saved')
+
+    // With hover preview disabled, lingering on hotspot > 550ms never opens preview, while click still pins.
+    await upload(guideTab, 0, schBuffer, 'smart-schematic-clickonly.pdf')
+    const guidePane = guideTab.locator('[data-slot="0"]')
+    await guidePane.getByRole('button', { name: '文档 A 元件注释', exact: true }).click()
+    const hs = guidePane.locator('.annot-hotspot').first()
+    const hsBox = await hs.boundingBox()
+    await guideTab.mouse.move(hsBox.x + hsBox.width / 2, hsBox.y + hsBox.height / 2)
+    await guideTab.evaluate(() => new Promise(resolve => setTimeout(resolve, 600)))
+    assert.equal(await guidePane.locator('.annot-card').count(), 0, 'Hover preview must stay off when disabled')
+    await hs.click()
+    await guidePane.locator('.annot-card.is-pinned').waitFor()
+  } finally {
+    await guideTab.close()
+  }
 })

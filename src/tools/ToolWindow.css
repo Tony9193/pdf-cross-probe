@@ -214,7 +214,7 @@
   left: 11px;
   font-size: 11px;
   font-weight: 600;
-  color: #fff;
+  color: var(--accent-fg);
   background: var(--accent);
   border-radius: 5px;
   padding: 2px 8px;
@@ -307,7 +307,7 @@
 .tool-btn-primary {
   border: 1px solid var(--accent);
   background: var(--accent);
-  color: #fff;
+  color: var(--accent-fg);
   height: 34px;
   padding: 0 18px;
   border-radius: 7px;
@@ -318,7 +318,7 @@
 .tool-btn-primary:hover:not(:disabled) {
   background: var(--accent-hover);
   border-color: var(--accent-hover);
-  color: #fff;
+  color: var(--accent-fg);
 }
 
 .tool-btn-sm {

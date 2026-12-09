@@ -1,4 +1,12 @@
-export type Match = { page: number; start: number; length: number }
+import type { AnnotationSearchEntry } from './annotations.ts'
+
+export type Match = {
+  page: number
+  start: number
+  length: number
+  annotationId?: string
+  annotationRect?: [number, number, number, number]
+}
 export type SearchResult = { mode: 'exact' | 'tolerant'; matches: Match[] }
 
 const identifierCharacter = /[A-Z0-9_+./#~[\]-]/i
@@ -154,4 +162,117 @@ export function nextMatchIndex(matches: Match[], current: number, direction: num
 
 export function splitKeywords(input: string): string[] {
   return [...new Set(input.split(/\r?\n/).map(term => term.trim()).filter(Boolean))]
+}
+
+type PreparedAnnotationItem = {
+  id: string
+  rect: [number, number, number, number]
+  normalized: PreparedSearchPage
+}
+
+type AnnotationIncrementalEntry = {
+  scanned: number
+  exact: Match[]
+  contained: Match[]
+}
+
+export class AnnotationSearchIndex {
+  private pages: PreparedAnnotationItem[][] = []
+  private anyContent = false
+  private cache = new Map<string, AnnotationIncrementalEntry>()
+
+  append(entries: readonly AnnotationSearchEntry[] = []) {
+    const preparedPage: PreparedAnnotationItem[] = []
+    for (const entry of entries) {
+      if (!entry.searchText.trim()) continue
+      const normalized = prepareSearchPage(entry.searchText)
+      if (!normalized.value.trim()) continue
+      this.anyContent = true
+      preparedPage.push({ id: entry.id, rect: entry.rect, normalized })
+    }
+    this.pages.push(preparedPage)
+  }
+
+  get hasContent() {
+    return this.anyContent
+  }
+
+  scanQuery(keyword: string): { exact: Match[]; contained: Match[] } {
+    const query = normalize(keyword.trim()).value
+    if (!query) return { exact: [], contained: [] }
+    let entry = this.cache.get(query)
+    if (entry) {
+      this.cache.delete(query)
+      this.cache.set(query, entry)
+    } else {
+      if (this.cache.size >= maxCachedQueries) {
+        const oldest = this.cache.keys().next().value
+        if (oldest !== undefined) this.cache.delete(oldest)
+      }
+      entry = { scanned: 0, exact: [], contained: [] }
+      this.cache.set(query, entry)
+    }
+    if (entry.scanned < this.pages.length) {
+      for (let pageIndex = entry.scanned; pageIndex < this.pages.length; pageIndex++) {
+        const pageItems = this.pages[pageIndex]
+        for (let itemIndex = 0; itemIndex < pageItems.length; itemIndex++) {
+          const item = pageItems[itemIndex]
+          const itemExact: Match[] = []
+          const itemContained: Match[] = []
+          scanPage(item.normalized, pageIndex, query, itemExact, itemContained)
+          if (itemContained.length > 0) {
+            const match: Match = {
+              page: pageIndex + 1,
+              start: -1 - itemIndex,
+              length: 0,
+              annotationId: item.id,
+              annotationRect: item.rect,
+            }
+            entry.contained.push(match)
+            if (itemExact.length > 0) entry.exact.push(match)
+          }
+        }
+      }
+      entry.scanned = this.pages.length
+    }
+    return { exact: entry.exact, contained: entry.contained }
+  }
+}
+
+function mergeMatchesByPage(primary: readonly Match[], secondary: readonly Match[]): Match[] {
+  if (!secondary.length) return [...primary]
+  if (!primary.length) return [...secondary]
+  const merged: Match[] = []
+  let i = 0, j = 0
+  while (i < primary.length && j < secondary.length) {
+    if (primary[i].page <= secondary[j].page) merged.push(primary[i++])
+    else merged.push(secondary[j++])
+  }
+  while (i < primary.length) merged.push(primary[i++])
+  while (j < secondary.length) merged.push(secondary[j++])
+  return merged
+}
+
+export function searchCombined(
+  textIndex: DocumentSearchIndex,
+  annotationIndex: AnnotationSearchIndex | undefined,
+  keyword: string,
+  forceTolerant = false,
+  includeAnnotations = false,
+): SearchResult {
+  if (!includeAnnotations || !annotationIndex?.hasContent) {
+    return textIndex.search(keyword, forceTolerant)
+  }
+  const textTolerant = textIndex.search(keyword, true)
+  const textAuto = forceTolerant ? null : textIndex.search(keyword, false)
+  const textExact = textAuto?.mode === 'exact' ? textAuto.matches : []
+  const annot = annotationIndex.scanQuery(keyword)
+  if (forceTolerant) {
+    return { mode: 'tolerant', matches: mergeMatchesByPage(textTolerant.matches, annot.contained) }
+  }
+  const exactMerged = mergeMatchesByPage(textExact, annot.exact)
+  if (exactMerged.length > 0) {
+    return { mode: 'exact', matches: exactMerged }
+  }
+  return { mode: 'tolerant', matches: mergeMatchesByPage(textTolerant.matches, annot.contained) }
 }

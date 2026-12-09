@@ -1,13 +1,22 @@
 import { GlobalWorkerOptions, OPS, getDocument } from 'pdfjs-dist'
 import type { PDFDocumentProxy, PDFPageProxy } from 'pdfjs-dist'
-import workerUrl from 'pdfjs-dist/build/pdf.worker.mjs?url'
-import { angleDistance, DocumentSearchIndex } from './search'
+import { extractPageAnnotations } from './annotations.ts'
+import type { PageAnnotation } from './annotations.ts'
+import { angleDistance, AnnotationSearchIndex, DocumentSearchIndex } from './search.ts'
 
-GlobalWorkerOptions.workerSrc = workerUrl
+const fallbackPublicPath = '../public/'
+const assetBaseUrl = import.meta.env?.BASE_URL ?? new URL(/* @vite-ignore */ fallbackPublicPath, import.meta.url).href
+GlobalWorkerOptions.workerSrc = `${assetBaseUrl}pdf-assets/pdf.worker.mjs`
 type TextContent = Awaited<ReturnType<PDFPageProxy['getTextContent']>>
 
 export type Segment = { start: number; text: string; padReferenceOffset?: number }
-export type PageIndex = { text: string; segments: Segment[]; padReferenceBoundaries?: number[]; error?: string }
+export type PageIndex = {
+  text: string
+  segments: Segment[]
+  padReferenceBoundaries?: number[]
+  annotations?: PageAnnotation[]
+  error?: string
+}
 export type DocumentSession = {
   id: string
   name: string
@@ -19,6 +28,8 @@ export type DocumentSession = {
   indexFailures: number
   ready: boolean
   search: DocumentSearchIndex
+  annotationSearch: AnnotationSearchIndex
+  annotationCount: number
   markInitialRaster: () => void
 }
 
@@ -27,10 +38,10 @@ export function createPdfTask(bytes: Uint8Array, password?: string, copyBytes = 
   return getDocument({
     data: copyBytes ? bytes.slice() : bytes,
     password,
-    cMapUrl: `${import.meta.env.BASE_URL}pdf-assets/cmaps/`,
+    cMapUrl: `${assetBaseUrl}pdf-assets/cmaps/`,
     cMapPacked: true,
-    standardFontDataUrl: `${import.meta.env.BASE_URL}pdf-assets/standard_fonts/`,
-    wasmUrl: `${import.meta.env.BASE_URL}pdf-assets/wasm/`,
+    standardFontDataUrl: `${assetBaseUrl}pdf-assets/standard_fonts/`,
+    wasmUrl: `${assetBaseUrl}pdf-assets/wasm/`,
   })
 }
 
@@ -50,12 +61,19 @@ function sharePending<K extends object, Args extends unknown[], V>(load: (key: K
 }
 
 export const getPageText = sharePending((page: PDFPageProxy) => page.getTextContent({ disableNormalization: true }))
-const buildPendingIndex = sharePending(async (page: PDFPageProxy, content?: TextContent) =>
-  buildPageIndex(page, content ?? await getPageText(page)))
+export const getPageAnnotations = sharePending((page: PDFPageProxy, pdf: PDFDocumentProxy) => extractPageAnnotations(pdf, page))
+const buildPendingIndex = sharePending(async (page: PDFPageProxy, pdf: PDFDocumentProxy, content?: TextContent) => {
+  const [resolvedContent, annotations] = await Promise.all([
+    content ?? getPageText(page),
+    getPageAnnotations(page, pdf),
+  ])
+  const built = await buildPageIndex(page, resolvedContent)
+  return annotations.length ? { ...built, annotations } : built
+})
 
 export async function indexPage(pdf: PDFDocumentProxy, pageNumber: number, content?: TextContent): Promise<PageIndex> {
   const page = await pdf.getPage(pageNumber)
-  return buildPendingIndex(page, content)
+  return buildPendingIndex(page, pdf, content)
 }
 
 async function buildPageIndex(page: PDFPageProxy, content: TextContent): Promise<PageIndex> {

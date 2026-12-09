@@ -1,5 +1,5 @@
 {
-  "version": "1.2.0",
+  "version": "1.2.2",
   "files": [
     {
       "file": ".gitignore",
@@ -15,7 +15,7 @@
     },
     {
       "file": "README.md",
-      "sha256": "0f51199e89fe6e6cc19809bca3aa029b30bccdc2748c93698fbf355c8b40c116"
+      "sha256": "a34b3320ec793cd17d42efc897b73ca1b11889c6ace8fc425e2c73936ec82942"
     },
     {
       "file": "docs/screenshots/bom-check.png",
@@ -43,7 +43,7 @@
     },
     {
       "file": "electron/main.cjs",
-      "sha256": "a29fd5ce8b2786fd015bbde47bdf7d7e1b9bf259a62c4a0739e5876c1021e5f4"
+      "sha256": "28e400a4a46694fb1767da2f5a0cd60c2656ab83f13833f3ee57cf064b42f2b1"
     },
     {
       "file": "electron/memory-budget.cjs",
@@ -51,7 +51,7 @@
     },
     {
       "file": "electron/preload.cjs",
-      "sha256": "be2185a8ea2c51fdf834c6224852c73f8dd38d8c15b81d6e442760000999ac3e"
+      "sha256": "575c478709ac009193137cd835f73163d7669a3cd0b40d32f212e564fd3e5797"
     },
     {
       "file": "electron/update-core.cjs",
@@ -71,15 +71,15 @@
     },
     {
       "file": "package-lock.json",
-      "sha256": "88c36859cdc6273d5033fb79dff8693d4a1dfff1277a2390674c9d2ebf8fba09"
+      "sha256": "3134ef138fbbba3b808f4a75e121efdfa5fa066e594bd62b59b2701228484e7a"
     },
     {
       "file": "package.json",
-      "sha256": "0cbfb32191ec868b8b0e0cfa444b6a0674ceb681e2933ace1ba84cb0df4f4fa9"
+      "sha256": "deecce4aaab7e8b6dfbf31a9629c7d110c02f0c5b252564ef38d3ed0491e8262"
     },
     {
       "file": "portable/README.txt",
-      "sha256": "dd72f3dfb1ec55cef4983bee90bd88774eed82f0364c581d033efea112cff372"
+      "sha256": "62a4af77d70da8771189bdf1e5253fd2ef9c59abee4c9b1b5814579b8a4713ae"
     },
     {
       "file": "portable/Start.cmd",
@@ -118,6 +118,10 @@
       "sha256": "89617208667313393d2af2cf2c6c77439b6a9a985fb3be4ad69cbe6c8c221e1d"
     },
     {
+      "file": "scripts/prepare-pdf-assets.ts",
+      "sha256": "b54b311f9d4d3217d8cbd0657af0a0d475d44cdfd12712e83ca41123e366b38d"
+    },
+    {
       "file": "scripts/public-source.mjs",
       "sha256": "b449a72027447d6b05d9602db066b6f1c469fcb9337297a98c5a041e8ad78cea"
     },
@@ -127,11 +131,11 @@
     },
     {
       "file": "src/App.css",
-      "sha256": "4899e9fb63284a9fd2881aeb1d2ca27624afd809c02501d31b5dc6853b9da4ed"
+      "sha256": "0c33bcd4996ab5b372a821bf2753ff16d2c51b71c96fe56a6c2970da6926f795"
     },
     {
       "file": "src/App.tsx",
-      "sha256": "3663f7dd7f0717f89e4031e6464b14f92baf3c6103a991b8366b3345cf56094d"
+      "sha256": "ed9f9dce6e6996f458095741568370dd54c85ebc1d4bc1b53ce2333dc7729e5d"
     },
     {
       "file": "src/InkLayer.tsx",
@@ -139,11 +143,15 @@
     },
     {
       "file": "src/PdfPane.tsx",
-      "sha256": "ac1ffca45ad9fc4fc1f830c7e4f7e8a218e74342ca0478d01bed1ae42508cb3c"
+      "sha256": "542589ed77cbc82071863b710f9952dbd4f5609fba6f3da6b2ff5c12108c9c24"
     },
     {
       "file": "src/ReleaseNotes.tsx",
       "sha256": "5f3bd81394ae6c89a097264b1a6a709ad6650a3286eed8d3d39cbd199359565f"
+    },
+    {
+      "file": "src/annotations.ts",
+      "sha256": "d07fe1378c0f9fb42ece30df2ef39bfbf1c87edc760db99e59cee121d8811c36"
     },
     {
       "file": "src/detailRegion.ts",
@@ -151,7 +159,7 @@
     },
     {
       "file": "src/index.css",
-      "sha256": "65c390b491fe4c673797e1e516079b16e44e8a7f392b456f971bc6a77aaa7bd8"
+      "sha256": "5b0d01bf37712cb582dd17903cc5ad6b3c6429974b89907e4af3203674b5f124"
     },
     {
       "file": "src/ink.ts",
@@ -163,7 +171,7 @@
     },
     {
       "file": "src/pdf.ts",
-      "sha256": "3088d2ccca189e6df59f82a06c692bd7371efac02f47e860b30e2051b7026ba6"
+      "sha256": "9486f3d837458aa4b86f3b2028b1a141b2cc825ae76eba9182ecf4ddf07b7cc7"
     },
     {
       "file": "src/reading.ts",
@@ -179,7 +187,11 @@
     },
     {
       "file": "src/search.ts",
-      "sha256": "62aded19eff811d76f802fe499481acbce871a2107a6ffed28394170340c4244"
+      "sha256": "b5ea57a51c0ebecd7856c71eeb7d60ce7cd84f8b31808c686943d93893fd9bbf"
+    },
+    {
+      "file": "src/themes.ts",
+      "sha256": "fe2d72c57a80ac64e9d2689d2d4f042c257a84b07ef4a2e5f3d9aa9302391015"
     },
     {
       "file": "src/tools/BomCheckTool.tsx",
@@ -207,11 +219,11 @@
     },
     {
       "file": "src/tools/ToolWindow.css",
-      "sha256": "9094a158ea967967cb592fe8d525fa9578b6d738bc7fef3dc5ad55b2134d4d6c"
+      "sha256": "adddc6e3a82aa6a5e2f8be6ad5cdc002db1c6ca0deecfc3a92d458c9065d56aa"
     },
     {
       "file": "src/tools/ToolWindow.tsx",
-      "sha256": "4fbcdafb0447c9348893b60203b50ac66dc464a69ab077f6b30314a3f80eed6b"
+      "sha256": "64e85cef1c62e49dcda5227cf98a6b573def11d2e3490d1bc820818bb753bc53"
     },
     {
       "file": "src/tools/bomCheck.ts",
@@ -240,6 +252,10 @@
     {
       "file": "src/tools/spreadsheet.ts",
       "sha256": "414467424815b348dbbcc0ee0780894289b012297c936805d51e97e11554dd7a"
+    },
+    {
+      "file": "tests/annotations.test.ts",
+      "sha256": "d17ec3461149bb0a88284529e6c2de10efa10148f5955e1ee79430eeca178c1d"
     },
     {
       "file": "tests/cache-budget.test.mjs",
@@ -291,7 +307,7 @@
     },
     {
       "file": "tests/viewer.test.mjs",
-      "sha256": "7f4edfe417e882d4374b9fa4ae8529873601c34ba80d0132e23a338d968e0989"
+      "sha256": "09f8ef9d4ea03a0c0239962485496d1df31ddbe3a1200e09ba12defb9241d631"
     },
     {
       "file": "tests/windows-update-fixture.mjs",
@@ -307,11 +323,11 @@
     },
     {
       "file": "tsconfig.node.json",
-      "sha256": "d366cc0827139db39c61815f22491bbfda56c654354a42ad7795143d314e45e8"
+      "sha256": "6919c57e67d02f392c1716c1d4e7309d271621c6db8926041d90c7b0c04ee9ce"
     },
     {
       "file": "vite.config.ts",
-      "sha256": "cd85649115ae0c34e3b89c4c53409c740b5f1ce77a676b132efd554d8af60b4d"
+      "sha256": "c7f0ae6a6a24993a5f2e76964ddf3ace1632a5915f4e7b18c93d510d50a094d0"
     }
   ]
 }

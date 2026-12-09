@@ -17,6 +17,8 @@ import {
 } from 'lucide-react'
 import { TOOL_DEFINITIONS, getToolDefinition, isToolId } from './registry.ts'
 import type { ToolComponentProps, ToolId } from './registry.ts'
+import { applyDocumentTheme, normalizeHexColor, normalizeThemeMode, normalizeThemeStyle } from '../themes.ts'
+import type { ThemeMode, ThemeStyle } from '../themes.ts'
 import './ToolWindow.css'
 
 const BomCompareTool = lazy<ComponentType<ToolComponentProps>>(() => import('./BomCompareTool.tsx'))
@@ -45,16 +47,18 @@ const TOOL_ICONS: Record<ToolId, typeof Wrench> = {
 }
 
 const settingsStorageKey = 'pdf-cross-probe:settings:v1'
-type ThemeMode = 'light' | 'dark' | 'system'
 
-function readStoredTheme(): ThemeMode {
+function readStoredAppearance(): { theme: ThemeMode; themeStyle: ThemeStyle } {
   try {
     const raw = localStorage.getItem(settingsStorageKey)
-    if (!raw) return 'light'
-    const parsed = JSON.parse(raw) as { theme?: unknown }
-    return parsed.theme === 'dark' || parsed.theme === 'system' ? parsed.theme : 'light'
+    if (!raw) return { theme: 'light', themeStyle: 'classic' }
+    const parsed = JSON.parse(raw) as { theme?: unknown; themeStyle?: unknown }
+    return {
+      theme: normalizeThemeMode(parsed.theme),
+      themeStyle: normalizeThemeStyle(parsed.themeStyle),
+    }
   } catch {
-    return 'light'
+    return { theme: 'light', themeStyle: 'classic' }
   }
 }
 
@@ -75,8 +79,11 @@ type ToolWindowProps = {
 export default function ToolWindow({ initialTool }: ToolWindowProps) {
   const [activeTool, setActiveTool] = useState<ToolId>(initialTool)
   const [targetSession] = useState(() => (new URLSearchParams(location.search).get('targetSession') ?? '').trim())
-  const [themeMode, setThemeMode] = useState<ThemeMode>(() => readStoredTheme())
+  const [appearance, setAppearance] = useState(() => readStoredAppearance())
+  const themeMode = appearance.theme
+  const themeStyle = appearance.themeStyle
   const [systemDark, setSystemDark] = useState(() => window.matchMedia('(prefers-color-scheme: dark)').matches)
+  const [systemAccent, setSystemAccent] = useState<string | null>(null)
   const [launcherOpen, setLauncherOpen] = useState(false)
   const [probeToast, setProbeToast] = useState('')
   const launcherRef = useRef<HTMLDivElement>(null)
@@ -89,8 +96,21 @@ export default function ToolWindow({ initialTool }: ToolWindowProps) {
   const resolvedTheme = themeMode === 'system' ? (systemDark ? 'dark' : 'light') : themeMode
 
   useEffect(() => {
-    document.documentElement.dataset.theme = resolvedTheme
-  }, [resolvedTheme])
+    applyDocumentTheme(resolvedTheme, themeStyle, systemAccent)
+  }, [resolvedTheme, themeStyle, systemAccent])
+
+  useEffect(() => {
+    const desktop = window.pdfCrossProbeDesktop
+    if (!desktop?.getAccentColor) return
+    let active = true
+    void desktop.getAccentColor().then(color => {
+      if (active) setSystemAccent(normalizeHexColor(color))
+    }).catch(() => {})
+    const offAccent = desktop.onAccentColorChange?.(color => {
+      if (active) setSystemAccent(normalizeHexColor(color))
+    })
+    return () => { active = false; offAccent?.() }
+  }, [])
 
   useEffect(() => {
     const darkQuery = window.matchMedia('(prefers-color-scheme: dark)')
@@ -98,7 +118,7 @@ export default function ToolWindow({ initialTool }: ToolWindowProps) {
     darkQuery.addEventListener('change', onDarkChange)
     const onStorage = (event: StorageEvent) => {
       if (event.key === settingsStorageKey) {
-        setThemeMode(readStoredTheme())
+        setAppearance(readStoredAppearance())
       }
     }
     window.addEventListener('storage', onStorage)
@@ -205,7 +225,7 @@ export default function ToolWindow({ initialTool }: ToolWindowProps) {
   function cycleTheme() {
     const order: readonly ThemeMode[] = ['light', 'dark', 'system']
     const next = order[(order.indexOf(themeMode) + 1) % order.length]
-    setThemeMode(next)
+    setAppearance(current => ({ ...current, theme: next }))
     writeStoredTheme(next)
   }
 

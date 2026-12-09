@@ -38,9 +38,11 @@ A 100% **local, offline** dual-pane PDF.js viewer for hardware schematic & PCB r
 ### 核心功能
 
 - **双栏 PDF 联动与位号交叉定位**：在 A / B 面板分别打开原理图与 PCB 位号图/丝印图；支持每行输入多个位号或网络名批量追加高亮，也支持直接点击图纸文字自动识别完整词并定位另一份图纸的首个命中（相邻拆字片段自动合并为完整高亮框）。
+- **Smart PDF 元件详细注释与参数卡片（纯静态安全解析）**：兼容 Altium Designer Smart PDF（`ShowCompProps_*` / `app.popUpMenu` 器件属性）、AcroForm 提示文本（`/TU`）及标准 PDF 批注（`/Text`、`/Square`、`/Popup` 等），零脚本执行。点击面板工具栏「查看元件注释」按钮（含本页注释数角标）即可标出所有元件热区：鼠标停稳约 `450ms` 自动预览（划过不闪屏），点击立即固定结构化键值卡片（默认折叠空值行、支持一键展开、复制单行/全部参数或直接加入左侧联动搜索）；左侧搜索栏还提供可选「含元件注释」开关，支持直接搜索隐藏在注释中的内部料号、封装、容值并定位高亮对应元件框。
 - **临时讲解画笔**：点击顶部栏「画笔」可在 A / B 图纸上自由圈画，支持选色、细/中/粗线宽、「橡皮」点击或拖动整笔擦除与「撤销」；按 `Esc` 返回阅读不隐藏笔迹。笔迹按 PDF 页面坐标绘制，随缩放、旋转、翻页及拆合 B 窗口保留，不修改或导出原 PDF。
 - **独立双屏窗口与多工作区隔离**：点击「双屏窗口」可将 B 面板分离至独立桌面窗口拖到副屏；「新建窗口」或从资源管理器打开外部 PDF 时可创建或选择独立 A/B 工作区，支持一键注册 Windows 右键菜单（无需管理员权限），替换已有图纸前会显示原文件名确认。
 - **三种阅读模式与精细渲染**：支持单页按钮翻页、多页连续滚动（混合页面尺寸虚拟化与跨页选字复制）及滚轮边界翻页；`Ctrl + 滚轮` 围绕鼠标指针精确缩放（`10% ~ 3200%`），支持 `90°` 旋转（`R`）、A/B 面板互换、分隔条拖到底平滑收起，以及 Windows 剩余内存自适应栅格缓存预算。
+- **多风格主题与明暗双色阶**：设置弹窗支持将「浅色清爽 / 暗黑 CAD / 跟随系统」与 **7 套经典界面风格**自由组合——包括**经典工程**、**Windows 11（Fluent 2）**、**macOS 极简（Sonoma）**、**Material You（动态跟随 Windows 系统主题色）**、**Catppuccin（Latte / Mocha）**、**Nord 极地**及**护眼暖纸（Solarized）**，带实时缩略预览并同步至双屏 B 窗口与独立小工具窗口。
 - **加密 PDF 支持**：支持标准 RC4、AES-128、AES-256 密码 PDF，密码仅存当前会话内存，不写入配置、URL 或日志。
 - **右上角「工程小工具」独立窗口工具箱**（纯本机离线、不占用 PDF 缓存、不干扰外部 PDF 工作区选择）：
   - **BOM 双文件比对工具**：零依赖解析 `.xlsx / .xlsm / .csv / .tsv`（兼容 UTF-8 / GBK），支持内部 PLM 模板 × CAD 导出跨格式比对（行差异、位号归属、主料用量三维核对），支持导出差异 CSV、一键生成结构化 ECN 变更摘要，以及点击位号一键回跳原 PDF 窗口定位。
@@ -52,7 +54,7 @@ A 100% **local, offline** dual-pane PDF.js viewer for hardware schematic & PCB r
 
 ### 快速运行（Windows 便携版）
 
-1. 前往 [Releases](https://github.com/Tony9193/pdf-cross-probe/releases/latest) 下载 `PDF-Cross-Probe-1.2.0-win-x64.zip` 并**完整解压整个文件夹**。
+1. 前往 [Releases](https://github.com/Tony9193/pdf-cross-probe/releases/latest) 下载 `PDF-Cross-Probe-1.2.2-win-x64.zip` 并**完整解压整个文件夹**。
 2. 双击 `PDF Cross Probe.exe` 或 `Start.cmd` 即可运行（请勿只单独复制 EXE）。
 3. 无需安装 Python、Node.js、WebView2，也无需联网。本程序未包含 Windows 代码签名证书，如系统或安全策略提示，请按规范放行，切勿关闭安全软件。
 4. **升级提示**：`v1.1.3` 及以上版本可直接在「设置 → 检查更新」在线升级；`v1.1.2` 及更早版本请先手动下载解压一次。更新包签名（`update-manifest.json`）用于完整性校验，不等同于 Windows 代码签名。
@@ -76,7 +78,7 @@ npm.cmd run package:win               # 构建 Windows x64 便携目录与 ZIP
 
 ## Run
 
-For Windows users, extract `release/1.2.0/PDF-Cross-Probe-1.2.0-win-x64.zip`, or copy the complete `release/1.2.0/win-unpacked` directory. Double-click `PDF Cross Probe.exe` or `Start.cmd`. The EXE needs its companion files; do not copy it alone. Python, Node.js, WebView2, a local server and an internet connection are not required for viewing. This build has no Windows code-signing certificate and may require approval under Windows or company security policy; do not disable security software. Chinese usage instructions are included in `README.txt`. Versioned output keeps an already-running older release untouched.
+For Windows users, extract `release/1.2.2/PDF-Cross-Probe-1.2.2-win-x64.zip`, or copy the complete `release/1.2.2/win-unpacked` directory. Double-click `PDF Cross Probe.exe` or `Start.cmd`. The EXE needs its companion files; do not copy it alone. Python, Node.js, WebView2, a local server and an internet connection are not required for viewing. This build has no Windows code-signing certificate and may require approval under Windows or company security policy; do not disable security software. Chinese usage instructions are included in `README.txt`. Versioned output keeps an already-running older release untouched.
 
 Development requires Node.js and npm:
 
@@ -102,7 +104,7 @@ The Windows desktop viewer automatically shares an optional raster-cache budget 
 - Drag across selectable PDF text to see a blue selection and use Ctrl+C (or the desktop right-click menu) to copy it; paste with Ctrl+V into an editable field or another application. Switch off the hand tool first. Image-only or non-extractable text cannot be selected this way.
 - Drag the divider between the two document panes to resize them, or double-click it to return to an even split. Dragging the divider all the way to either edge smoothly collapses that pane and leaves a triangle tab on the edge; click or drag the triangle tab inward to expand the pane back to its previous split. The divider also supports arrow keys, Home and End; the horizontal and vertical layouts keep independent proportions.
 - Toggle the left search sidebar (`Ctrl+F` to focus search), swap A/B pane positions with one click, rotate a diagram in 90° steps (`R` shortcut or toolbar button), and use `F3` / `Shift+F3` to step through matches.
-- Open the Preferences dialog (`设置`) to switch themes (Light, Dark CAD, or System), adjust PADS spotlight mask opacity, set default highlight/tolerance/auto-fit/layout-memory preferences, and register or remove per-user Windows Explorer right-click menu & "Open with" associations without administrator privileges. External PDF launches always prompt for a new workspace or an existing workspace's A/B slot and ask for confirmation before replacing an existing drawing.
+- Open the Preferences dialog (`设置`) to switch color schemes (Light, Dark CAD, or System) combined with 7 built-in UI theme styles (Classic Engineering, Windows 11 Fluent 2, macOS Minimal, Material You / Material 3, Catppuccin Latte/Mocha, Nord Arctic, and Solarized Warm Paper) synchronized across detached and toolbox windows, adjust PADS spotlight mask opacity, set default highlight/tolerance/auto-fit/layout-memory preferences, and register or remove per-user Windows Explorer right-click menu & "Open with" associations without administrator privileges. External PDF launches always prompt for a new workspace or an existing workspace's A/B slot and ask for confirmation before replacing an existing drawing.
 - Click the **工程小工具** wrench icon in the top-right toolbar to open the offline Hardware & PCBA Toolbox selector and launch independent sandboxed tool windows without disturbing loaded PDFs or raster-cache budgets:
   - **BOM 双文件比对工具**: Zero-dependency `.xlsx / .xlsm / .csv / .tsv` cross-format comparison (PLM template × CAD export) across row diffs, RefDes ownership, and primary quantities, with CSV export, structured ECN change summary generation, and one-click RefDes cross-probing back to the originating PDF workspace.
   - **BOM 位号 / 用量体检工具**: Multi-sheet automatic BOM header detection, `Qty == RefDes count` verification, cross-row non-alternate duplicate RefDes detection, cross-group duplicate manufacturer part number detection, RefDes-prefix/category & package footprint sanity checks, CSV export, and one-click RefDes cross-probing.
@@ -114,6 +116,7 @@ The Windows desktop viewer automatically shares an optional raster-cache budget 
 - Previous/next arrows traverse all matches in the selected document, with a current/total counter and wraparound.
 - Consecutive clicks on the active word's current page cycle through that page's matches. Returning from another page or another active word starts with its first match.
 - Use the hand-tool toggle for left-button dragging, or drag with the middle mouse button without changing tools.
+- Use each pane's **查看元件注释** toolbar toggle (displaying a badge when the current page carries PDF annotations) to inspect embedded Smart PDF component parameters (`ShowCompProps_*` / `app.popUpMenu`), widget `/TU` tooltips, and standard PDF notes offline without executing PDF JavaScript. Pausing the pointer on a hotspot for ~450ms previews its structured card without flashing during pointer sweeps; clicking pins the card to expand empty fields, copy values, or send a field value to linked search. Enable **含元件注释** in the search sidebar to include non-empty annotation parameters in linked keyword search and highlight matching component rectangles.
 - Ctrl + mouse wheel zooms around the pointer. The percentage input accepts 10% to 3200%.
 - The first page and its sharp viewport render without waiting for searchable text. If text extraction fails on one page, that page remains viewable and the other pages remain searchable under their original page numbers. Image-only PDFs remain limited by their source resolution.
 - Rapid Ctrl+wheel events are grouped by display frame. The existing raster follows the zoom immediately; a fresh viewport render replaces it after the gesture settles. Text highlights reuse page-relative geometry rather than measuring fonts again on every zoom step.
