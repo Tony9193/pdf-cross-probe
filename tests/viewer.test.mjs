@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { after, afterEach, before, beforeEach, test } from 'node:test'
-import { mkdirSync } from 'node:fs'
+import { mkdirSync, readFileSync } from 'node:fs'
 import { createServer } from 'vite'
 import { chromium } from 'playwright-core'
 import { beginText, degrees, endText, moveText, PDFDocument, PDFHexString, PDFName, PDFString, popGraphicsState, pushGraphicsState,
@@ -106,7 +106,7 @@ function termResult(target, term = 'GND') {
 before(async () => {
   fixture = await makePdf()
   replacement = await makePdf(false)
-  server = await createServer({ server: { host: '127.0.0.1', port: 0 } })
+  server = await createServer({ server: { host: '127.0.0.1', port: 0, watch: { ignored: ['**/release/**', '**/artifacts/**'] } } })
   await server.listen()
   url = server.resolvedUrls.local[0]
   browser = await launchTestBrowser()
@@ -141,6 +141,194 @@ afterEach(async () => {
 })
 
 after(async () => { await browser?.close(); await server?.close() })
+
+test('review: page directory, net result and history restore high-zoom anchor', { timeout: 60000 }, async () => {
+  const pdf = await PDFDocument.create(), font = await pdf.embedFont(StandardFonts.Helvetica)
+  const first = pdf.addPage([960, 1000]), second = pdf.addPage([960, 1000])
+  first.drawText('BL_LED+_A BL_LED-', { font, x: 120, y: 750, size: 20 })
+  second.drawText('BL_LED+ BL_LED+', { font, x: 170, y: 710, size: 20 })
+  const root = pdf.context.nextRef(), node = pdf.context.nextRef()
+  pdf.context.assign(root, pdf.context.obj({ Type: 'Outlines', First: node, Last: node, Count: 1 }))
+  pdf.context.assign(node, pdf.context.obj({ Title: PDFString.of('Backlight'), Parent: root, Dest: [second.ref, 'Fit'] }))
+  pdf.catalog.set(PDFName.of('Outlines'), root)
+  await upload(page, 0, Buffer.from(await pdf.save()))
+  const pane = page.locator('[data-slot="0"]'), scroller = pane.locator('.pdf-scroll')
+  await pane.getByTitle('顺时针旋转 90°').click()
+  const zoom = pane.getByRole('spinbutton', { name: '文档 A 缩放百分比' })
+  await zoom.fill('240')
+  await zoom.press('Enter')
+  await pane.locator('.textLayer span').filter({ hasText: 'BL_LED+_A' }).waitFor()
+  await scroller.evaluate(el => el.scrollTo(720, 655))
+  const before = await scroller.evaluate(el => [el.scrollLeft, el.scrollTop])
+  await page.getByRole('button', { name: '网络', exact: true }).click()
+  await page.getByRole('textbox', { name: '完整网名' }).fill('BL_LED+')
+  await page.getByRole('button', { name: '追踪完整网名' }).click()
+  await page.getByRole('button', { name: /2 · Backlight · 2 处/ }).click()
+  await pane.locator('.current-hit[data-term="BL_LED+"]').waitFor()
+  await page.keyboard.press('Alt+ArrowLeft')
+  await page.waitForFunction(() => document.querySelector('[data-slot="0"] .paper')?.dataset.page === '1')
+  const after = await scroller.evaluate(el => [el.scrollLeft, el.scrollTop])
+  for (const [index, value] of before.entries()) assert.ok(Math.abs(after[index] - value) <= 2, `${before} != ${after}`)
+  assert.equal(await zoom.inputValue(), '240')
+  assert.equal(await pane.getAttribute('data-rotation'), '90')
+  await page.getByRole('button', { name: '目录', exact: true }).click()
+  await page.getByRole('button', { name: 'Backlight' }).click()
+  await page.waitForFunction(() => document.querySelector('[data-slot="0"] .paper')?.dataset.page === '2')
+  await page.getByRole('button', { name: '缩略图', exact: true }).click()
+  await page.locator('.review-thumbnail canvas').first().waitFor()
+})
+
+test('review: revision diff includes changes beyond old sheet and aligns a shifted sheet', { timeout: 60000 }, async () => {
+  async function drawing(newer) {
+    const pdf = await PDFDocument.create()
+    const sheet = pdf.addPage([newer ? 390 : 300, 260])
+    sheet.drawRectangle({ x: newer ? 60 : 50, y: 100, width: 20, height: 20 })
+    sheet.drawText(newer ? 'C8' : 'C7', { x: 80, y: 180, size: 13, font: await pdf.embedFont(StandardFonts.Helvetica) })
+    if (newer) sheet.drawRectangle({ x: 340, y: 100, width: 10, height: 10 })
+    return Buffer.from(await pdf.save())
+  }
+  await upload(page, 0, await drawing(false), 'Rev A.pdf')
+  await upload(page, 1, await drawing(true), 'Rev B.pdf')
+  await page.getByRole('button', { name: '版本对比', exact: true }).click()
+  const compare = page.getByRole('dialog', { name: '版本对比' })
+  await compare.getByText(/整页 780 × 520/).waitFor()
+  const sample = (x, y) => compare.locator('canvas').evaluate((canvas, [px, py]) =>
+    Array.from(canvas.getContext('2d').getImageData(px, py, 1, 1).data), [x, y])
+  assert.deepEqual(await sample(110, 300), [208, 39, 59, 255])
+  assert.deepEqual(await sample(690, 310), [0, 125, 74, 255])
+  await compare.getByLabel('B 横移').fill('-10')
+  await compare.getByText(/整页 780 × 520/).waitFor()
+  assert.deepEqual(await sample(130, 300), [148, 148, 148, 255])
+  await compare.getByText('C8 · 第 1 页', { exact: true }).waitFor()
+  await compare.getByText('C7 · 第 1 页', { exact: true }).waitFor()
+})
+
+test('review: shape annotations round trip and capture selected area at 2x without a real clipboard', { timeout: 90000 }, async () => {
+  await page.evaluate(() => {
+    Object.defineProperty(navigator, 'clipboard', { value: { write: async ([item]) => {
+      window.capturedPng = await item.getType('image/png')
+      throw new DOMException('Denied by fixture', 'NotAllowedError')
+    } } })
+  })
+  const pane = page.locator('[data-slot="0"]')
+  await page.getByRole('button', { name: '临时画笔', exact: true }).click()
+  await page.getByRole('combobox', { name: '批注形状' }).selectOption('rect')
+  const layer = pane.locator('.ink-layer')
+  const at = await layer.boundingBox()
+  assert.ok(at)
+  await page.mouse.move(at.x + 35, at.y + 35)
+  await page.mouse.down()
+  await page.mouse.move(at.x + 105, at.y + 100)
+  await page.mouse.up()
+  const stroke = layer.locator('[data-stroke]')
+  await stroke.waitFor()
+  const original = await stroke.getAttribute('d')
+  await page.getByRole('button', { name: '退出画笔', exact: true }).click()
+  const sheet = await pane.locator('.paper').boundingBox()
+  assert.ok(sheet)
+  await pane.getByTitle('批注与截图', { exact: true }).click()
+  await pane.getByRole('button', { name: '框选并复制' }).click()
+  await pane.locator('.capture-selector').waitFor({ timeout: 5000 })
+  const onScreen = await stroke.boundingBox()
+  assert.ok(onScreen)
+  const target = await page.evaluate(({ x, y }) => document.elementFromPoint(x, y)?.className, { x: sheet.x + 18, y: sheet.y + 18 })
+  assert.equal(target, 'capture-selector')
+  await page.mouse.move(sheet.x + 18, sheet.y + 18); await page.mouse.down()
+  await page.mouse.move(sheet.x + 138, sheet.y + 128); await page.mouse.up()
+  await pane.locator('.capture-status button').waitFor({ timeout: 9000 }).catch(async error => {
+    throw new Error(`${error.message}\nActual capture status: ${await pane.locator('.capture-status').allTextContents()}`)
+  })
+  assert.match(await pane.locator('.capture-status').innerText(), /无法写入剪贴板，可另存 PNG · 240 × 220/)
+  const png = await page.evaluate(async () => {
+    const bitmap = await createImageBitmap(window.capturedPng)
+    const canvas = new OffscreenCanvas(bitmap.width, bitmap.height)
+    const ctx = canvas.getContext('2d')
+    ctx.drawImage(bitmap, 0, 0)
+    const pixels = ctx.getImageData(0, 0, bitmap.width, bitmap.height)
+    let firstRed = null
+    for (let i = 0; i < pixels.data.length; i += 4) {
+      if (pixels.data[i] === 227 && pixels.data[i + 1] === 60 && pixels.data[i + 2] === 65) {
+        firstRed = [(i / 4) % bitmap.width, Math.floor(i / 4 / bitmap.width)]
+        break
+      }
+    }
+    return { width: bitmap.width, height: bitmap.height, firstRed }
+  })
+  assert.equal(png.width, 240)
+  assert.equal(png.height, 220)
+  const expected = [2 * (onScreen.x - sheet.x - 18), 2 * (onScreen.y - sheet.y - 18)]
+  assert.ok(png.firstRed && png.firstRed.every((value, index) => Math.abs(value - expected[index]) <= 3), JSON.stringify({ png, expected }))
+  const [download] = await Promise.all([page.waitForEvent('download'), pane.getByRole('button', { name: '导出批注 JSON' }).click()])
+  const saved = await download.path()
+  assert.ok(saved)
+  const savedBytes = readFileSync(saved)
+  const sidecar = JSON.parse(savedBytes.toString())
+  assert.equal(sidecar.sha256, createHash('sha256').update(fixture).digest('hex'))
+  assert.equal(sidecar.strokes[0].shape, 'rect')
+  page.once('dialog', dialog => dialog.accept())
+  await upload(page, 0, fixture, 'Reopened.pdf')
+  await pane.getByText('Reopened.pdf', { exact: true }).waitFor()
+  await pane.locator('.pane-status').filter({ hasText: /文字索引完成/ }).waitFor()
+  await page.locator('input[accept=".json,application/json"]').setInputFiles({ name: 'annotations.json', mimeType: 'application/json', buffer: savedBytes })
+  await layer.locator('[data-stroke]').waitFor({ timeout: 8000 }).catch(async error => {
+    throw new Error(`${error.message}\nActual import alerts: ${await page.getByRole('alert').allTextContents()}`)
+  })
+  assert.equal(await layer.locator('[data-stroke]').getAttribute('d'), original)
+})
+
+test('review: unequal splits keep both toolbars and drawing tops aligned without overflow', { timeout: 90000 }, async () => {
+  const narrow = page.locator('[data-slot="1"]'), wide = page.locator('[data-slot="0"]')
+  const divider = page.getByRole('separator', { name: '调整文档面板大小' })
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  await page.setViewportSize({ width: 1460, height: 900 })
+  await page.getByRole('button', { name: '收起搜索栏' }).click()
+  await page.waitForFunction(() => document.querySelector('.search-sidebar').getBoundingClientRect().width === 0)
+  const more = slot => page.getByRole('button', { name: `文档 ${slot} 更多工具` })
+  async function verifyAligned() {
+    const geometry = await page.locator('.pdf-pane').evaluateAll(panes => panes.map(pane => {
+      const toolbar = pane.querySelector('.pane-toolbar'), drawing = pane.querySelector('.pdf-scroll')
+      const bounds = toolbar.getBoundingClientRect()
+      const controls = [...toolbar.children].flatMap(child => getComputedStyle(child).display === 'contents' ? [...child.children] : [child])
+      return {
+        height: bounds.height, drawingTop: drawing.getBoundingClientRect().top,
+        fits: controls.filter(el => el.getClientRects().length).every(el => {
+          const rect = el.getBoundingClientRect()
+          return rect.left >= bounds.left - 1 && rect.right <= bounds.right + 1 &&
+            rect.top >= bounds.top && rect.bottom <= bounds.bottom
+        }),
+      }
+    }))
+    assert.equal(geometry.length, 2)
+    assert.ok(geometry.every(bar => bar.fits && bar.height === geometry[0].height && bar.height <= 41 &&
+      bar.drawingTop === geometry[0].drawingTop), JSON.stringify(geometry))
+  }
+  await divider.focus(); await page.keyboard.press('Home')
+  for (; Number(await divider.getAttribute('aria-valuenow')) < 85; await page.keyboard.press('ArrowRight')) await verifyAligned()
+  const button = more('B')
+  await button.waitFor()
+  assert.equal(await more('A').count(), 0)
+  const scroll = narrow.locator('.pdf-scroll')
+  const height = await scroll.evaluate(el => el.clientHeight)
+  assert.equal(await narrow.getByTitle('顺时针旋转 90°').isVisible(), false)
+  await button.click()
+  await narrow.getByTitle('顺时针旋转 90°').click()
+  assert.equal(await narrow.getAttribute('data-rotation'), '90')
+  assert.equal(await scroll.evaluate(el => el.clientHeight), height)
+  await page.keyboard.press('Escape')
+  assert.equal(await button.getAttribute('aria-expanded'), 'false')
+  await divider.focus(); await page.keyboard.press('ArrowLeft')
+  await divider.dblclick()
+  await narrow.getByTitle('顺时针旋转 90°').waitFor()
+  assert.equal(await button.count(), 0)
+  await narrow.getByRole('button', { name: '关闭文档 B' }).click()
+  await verifyAligned()
+  await wide.getByRole('button', { name: '关闭文档 A' }).click()
+  await divider.focus()
+  for (let i = 0; i < 12; i++) await page.keyboard.press('ArrowLeft')
+  await more('A').waitFor()
+  assert.equal(await more('B').count(), 0)
+  await verifyAligned()
+})
 
 test('slow and failed page text do not block crisp graphics or shift search page numbers', { timeout: 60000 }, async () => {
   await page.evaluate(async bytes => {
@@ -516,18 +704,22 @@ test('divider resizes both layouts without losing documents, highlights or dual-
   await expandB.waitFor()
   await page.waitForFunction(() => document.querySelector('[data-slot="1"]').getBoundingClientRect().width === 0)
   assert.ok((await page.locator('[data-slot="0"]').boundingBox()).width > panesBounds.width - 5)
-  const expandSamples = page.evaluate(() => new Promise(resolve => {
-    const widths = []
-    const start = performance.now()
-    const step = () => {
-      widths.push(Math.round(document.querySelector('[data-slot="1"]').getBoundingClientRect().width))
-      if (performance.now() - start < 380) requestAnimationFrame(step)
-      else resolve(widths)
-    }
-    requestAnimationFrame(step)
-  }))
+  await expandB.evaluate(button => {
+    button.addEventListener('click', () => {
+      window.expandSamples = new Promise(resolve => {
+        const widths = []
+        const start = performance.now()
+        const step = () => {
+          widths.push(Math.round(document.querySelector('[data-slot="1"]').getBoundingClientRect().width))
+          if (performance.now() - start < 380) requestAnimationFrame(step)
+          else resolve(widths)
+        }
+        requestAnimationFrame(step)
+      })
+    }, { once: true })
+  })
   await expandB.click()
-  const widths = await expandSamples
+  const widths = await page.evaluate(() => window.expandSamples)
   assert.ok(widths.some(w => w > 20 && w < panesBounds.width * 0.45), `Expected smooth intermediate widths, got ${JSON.stringify(widths)}`)
   await page.waitForFunction(expected => Math.abs(document.querySelector('[data-slot="1"]').getBoundingClientRect().width - expected) < 12, (panesBounds.width - 10) / 2)
   assert.equal(await divider.getAttribute('aria-valuenow'), '50')

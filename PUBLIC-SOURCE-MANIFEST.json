@@ -1,5 +1,5 @@
 {
-  "version": "1.2.4",
+  "version": "1.3.1",
   "files": [
     {
       "file": ".github/workflows/multi-platform-build.yml",
@@ -19,7 +19,7 @@
     },
     {
       "file": "README.md",
-      "sha256": "a892d618829b397cefae8d0722b971b76722d3300911a57dbcc00d188e5e207f"
+      "sha256": "686913f6d7f328a842d08fb57e9fe159e0c09ff8d9c765fb831045c259e451bf"
     },
     {
       "file": "docs/screenshots/bom-check.png",
@@ -35,11 +35,39 @@
     },
     {
       "file": "docs/screenshots/cross-probe-main.png",
-      "sha256": "609e626ec55425ebf7a2c9e430229821ac39fc3a0fd4ec636fedc88401c0ed53"
+      "sha256": "03d541e07ae2b994dde6f7ff181466027cdb14fa0023eba6c27f7786f3480286"
+    },
+    {
+      "file": "docs/screenshots/revision-diff.png",
+      "sha256": "ccf8b4944ed0d64a17478913a5b490ccd2c316c0b926cdcfb6352e381a5de75d"
+    },
+    {
+      "file": "docs/screenshots/theme-catppuccin-dark.png",
+      "sha256": "87554f7a9f06cd9dfac222bdce3cd279b471a4c0331040583bd2f8e3f74af71d"
+    },
+    {
+      "file": "docs/screenshots/theme-macos-dark.png",
+      "sha256": "142ac075a0f2a86d6763ad33a6b599c190459693fae78aa5f08903a1673abb68"
+    },
+    {
+      "file": "docs/screenshots/theme-material-you.png",
+      "sha256": "dceba1d50cdb564a67de16de29e57ca5d20f9245df3f4b370f8bac1d5d8a25e5"
+    },
+    {
+      "file": "docs/screenshots/theme-nord-dark.png",
+      "sha256": "29f594408c80f8bf5dfcfcfd08d84789f25240f393d67b3efffdd8959b9d592f"
+    },
+    {
+      "file": "docs/screenshots/theme-solarized-light.png",
+      "sha256": "f747342d495e56d7c58ebe8e428a8a9b5fae591d18f745e1c88c4c0851aa958f"
+    },
+    {
+      "file": "docs/screenshots/theme-win11-settings.png",
+      "sha256": "5fe5536d159599d1260e01a392d4ccacb2d93818c8d945f98c191b00bd38f65a"
     },
     {
       "file": "docs/screenshots/toolbox-launcher.png",
-      "sha256": "594672174a9b9f6d06e80cca013af62847f41eba26e886afc41ede61eafeeee6"
+      "sha256": "fbc76696f511ce638634af09f44a9b86ceda9b5d5e8920cad8845bce23de70a8"
     },
     {
       "file": "electron/install-update.ps1",
@@ -51,7 +79,7 @@
     },
     {
       "file": "electron/main.cjs",
-      "sha256": "69b286d30c44cb9bf6fbae32f3d75cacc82241236330a8c1ef16c28c1b2f5d38"
+      "sha256": "d99359f407c56a8e42a9339547f64cc70c80ca0d8e1c34e540433488fa1d282c"
     },
     {
       "file": "electron/memory-budget.cjs",
@@ -59,7 +87,11 @@
     },
     {
       "file": "electron/preload.cjs",
-      "sha256": "3cf8b931f2d15db677f24dc121b71961b3a04b955fa1ce65115f549a7a93749d"
+      "sha256": "a9bd71666eb29364a0fe071c8fa5c0941428c39f6ddd4b7056fd0fcff1132db9"
+    },
+    {
+      "file": "electron/review-projects.cjs",
+      "sha256": "fd1e059e723ecb68e6240358ec41b3aee559dccaba39f68335d2d3e16f9c73dd"
     },
     {
       "file": "electron/update-core.cjs",
@@ -79,15 +111,15 @@
     },
     {
       "file": "package-lock.json",
-      "sha256": "a110da276c51744f87c61313d6736f7a627ca7375d7e0aa9bfbe25df15dfc66b"
+      "sha256": "9e48621f38acbd951bd4befc0ba51aaeafab07b43362a1f6df9be67e57b305a8"
     },
     {
       "file": "package.json",
-      "sha256": "20882ef373e752c847346d92e85f5ff115d109eb0144b01a3f9795516aac4daa"
+      "sha256": "93bbd9dcb4c1a493e0430715168058565633426e486c8a57a25670ea2794cd98"
     },
     {
       "file": "portable/README.txt",
-      "sha256": "3880df19ca04ab4392127de4c6757ae8a02b2e1520cec7aee59e36e1f8a7a4d7"
+      "sha256": "768bb1a57533307f32e3055a0bf839477aaa7fceeaac3af9fb29c0c4caa7ac4d"
     },
     {
       "file": "portable/Start.cmd",
@@ -139,7 +171,7 @@
     },
     {
       "file": "scripts/public-source.mjs",
-      "sha256": "88837c75879cf6781aca66218367fa571838637389d6750237550c67d608f259"
+      "sha256": "597a35f542025d544789196098327822c3691408632ce28c8a713bf9c9a5c675"
     },
     {
       "file": "scripts/sign-release.mjs",
@@ -147,23 +179,31 @@
     },
     {
       "file": "src/App.css",
-      "sha256": "0c33bcd4996ab5b372a821bf2753ff16d2c51b71c96fe56a6c2970da6926f795"
+      "sha256": "cf474f9029fc84ca3a171dc18a454c5c98692090115e014bf8f2fa897a243e76"
     },
     {
       "file": "src/App.tsx",
-      "sha256": "f89f5d11942a272639546282b64bc19b6377d3faa3d22d1b30d9a082920be8c4"
+      "sha256": "07bfd7cd90be8164fb52750cf366a62e9d4f7f46820e28df2e70581dfc497572"
     },
     {
       "file": "src/InkLayer.tsx",
-      "sha256": "11d77777aa4d8cd9a22bbf3170567510a80eeb9223a9b9cc1eaff1f417cc78e0"
+      "sha256": "30f97de74f4dee9fa21b149c689d799bd434f9a03bbe68e57b29c7e8ed294c33"
     },
     {
       "file": "src/PdfPane.tsx",
-      "sha256": "7a219c5bb1513b4c19fc7150ff62e846748cac2ad4eb88bd88aac5dbab64aa36"
+      "sha256": "1b6ce1ac55d543c21af3042a6669cdd26e6cd4fc6dfdffa19aa5194ccd65671a"
     },
     {
       "file": "src/ReleaseNotes.tsx",
       "sha256": "5f3bd81394ae6c89a097264b1a6a709ad6650a3286eed8d3d39cbd199359565f"
+    },
+    {
+      "file": "src/ReviewSidebar.tsx",
+      "sha256": "bb5e8c0a2780b7441237e27be792122aaa1f8239ff85dfd705571b272e451e68"
+    },
+    {
+      "file": "src/RevisionCompare.tsx",
+      "sha256": "337e6bd20e0c425d2193071da30f0d8022cb50a146d01f9e23946780d9eb9a5a"
     },
     {
       "file": "src/annotations.ts",
@@ -174,12 +214,20 @@
       "sha256": "89b60b9bfa732a501398e7cf828262aad903c3e6150ff14b77708e2b6126cbc5"
     },
     {
+      "file": "src/drawingCapture.ts",
+      "sha256": "0bfd9d68daaf61c8632f3a66394f3198a85266d1152b0332dbf47d7648493cf5"
+    },
+    {
+      "file": "src/drawingProjects.ts",
+      "sha256": "e378c42aa29e9f0cfca27a617b70cae204a9e235ab180b213be374059eb2d4a6"
+    },
+    {
       "file": "src/index.css",
       "sha256": "5b0d01bf37712cb582dd17903cc5ad6b3c6429974b89907e4af3203674b5f124"
     },
     {
       "file": "src/ink.ts",
-      "sha256": "76782fa92cbc363c0582b85fb39411be974b23dfed7f3f063a6c49d35b77daae"
+      "sha256": "512b0beebb1185a2f2dc17f5168ce5c702cdad89a4cadeee86ca1fa666a0ef09"
     },
     {
       "file": "src/main.tsx",
@@ -187,11 +235,11 @@
     },
     {
       "file": "src/pdf.ts",
-      "sha256": "9486f3d837458aa4b86f3b2028b1a141b2cc825ae76eba9182ecf4ddf07b7cc7"
+      "sha256": "9e9f01e96690bf5901ba7d8d67c5926f1fbce71615d549e9ad04002ed0ebb87e"
     },
     {
       "file": "src/reading.ts",
-      "sha256": "a2ed297415db0cf8f4e927a4c678f2660459415fb746e9b8bb3b637b88ed692c"
+      "sha256": "b2898fef048c291ea6551f80e3859f71d8546c563dcca69e234cb15ecbb466dd"
     },
     {
       "file": "src/releaseNotesParser.ts",
@@ -199,11 +247,19 @@
     },
     {
       "file": "src/renderQueue.ts",
-      "sha256": "d7621ea9c877d642e28965b84e880e42d5a3850c29c984c86351107ca98d888e"
+      "sha256": "4116a3eff45fe1789e3273ee329311be8c9ecb2a03f6e1d37b0b3b3ac2e7d64d"
+    },
+    {
+      "file": "src/reviewDiff.ts",
+      "sha256": "832ba92dca04b87e781aee71aab7554b7764d261202da4914341bc3c6ac8b557"
+    },
+    {
+      "file": "src/reviewRaster.ts",
+      "sha256": "708be9a8ed6fbe12ff279777bb242b157d2005f3ae1141aabd8c8539058772fa"
     },
     {
       "file": "src/search.ts",
-      "sha256": "b5ea57a51c0ebecd7856c71eeb7d60ce7cd84f8b31808c686943d93893fd9bbf"
+      "sha256": "fe2d32243c204c4c629cc6437c510f160fd05976f9637b9b5495b3a7dc435645"
     },
     {
       "file": "src/themes.ts",
@@ -211,7 +267,7 @@
     },
     {
       "file": "src/tools/BomCheckTool.tsx",
-      "sha256": "250615f7f9bee57ef01cd1ab70baec44ecc3d04e4c6a5fa11136a69fb7157c26"
+      "sha256": "e28fd270913b1b8133f0725b9d1283d1c454a5657a9434c21de8cd4ca698d344"
     },
     {
       "file": "src/tools/BomCompareTool.tsx",
@@ -278,8 +334,12 @@
       "sha256": "1bc48733098e1f5fb8c4acf49008a9d571e42b4f75f2d6ecf97ae555a7db0ae2"
     },
     {
+      "file": "tests/drawing-review.test.ts",
+      "sha256": "1c8933d654e4e19ae758d5622cb40ea8b89a4d3e52de16c26eb623b1bd880c6e"
+    },
+    {
       "file": "tests/electron.test.mjs",
-      "sha256": "b871b2f20d08014ecba5c1fe5a7c2d450b0b6c5e398e6793827719ca6758f099"
+      "sha256": "5d5c3c572cf119a98c8d747792b678b7fe21f8e3193c9523f94ff789e02bc964"
     },
     {
       "file": "tests/encrypted-fixture.mjs",
@@ -323,7 +383,7 @@
     },
     {
       "file": "tests/viewer.test.mjs",
-      "sha256": "21890d8d8244a057df267d0da7915247028dece42b7970812c185162f1028781"
+      "sha256": "08bd45459a9964e0e44d7d392b51ed9427891f471398b7e91a84ac73880b2300"
     },
     {
       "file": "tests/windows-update-fixture.mjs",

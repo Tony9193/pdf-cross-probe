@@ -7,6 +7,16 @@ export type ViewSnapshot = {
   screenX?: number; screenY?: number
 }
 export type PageSize = { width: number; height: number }
+export type ViewHistory = { past: ViewSnapshot[]; future: ViewSnapshot[] }
+export const emptyViewHistory: ViewHistory = { past: [], future: [] }
+
+export function stepViewHistory(history: ViewHistory, current: ViewSnapshot, direction: -1 | 1) {
+  const target = (direction < 0 ? history.past : history.future).at(-1)
+  if (!target || target.documentId !== current.documentId) return null
+  return { target, history: direction < 0
+    ? { past: history.past.slice(0, -1), future: [...history.future, current] }
+    : { past: [...history.past, current], future: history.future.slice(0, -1) } }
+}
 
 export function pageLayout(sizes: PageSize[], scale: number, gap = 20) {
   let top = 0

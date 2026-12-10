@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import type { ChangeEvent, DragEvent } from 'react'
 import {
   AlertTriangle,
@@ -134,6 +134,7 @@ function renderStatusBadge(status: BomRowStatus) {
 
 export default function BomCheckTool({ hasTargetSession, onProbeRefs }: ToolComponentProps) {
   const [workbook, setWorkbook] = useState<ParsedWorkbook | null>(null)
+  const [projectFile, setProjectFile] = useState<File | null>(null)
   const [selectedSheet, setSelectedSheet] = useState<string>(ALL_SHEETS_VALUE)
   const [recheckNonce, setRecheckNonce] = useState<number>(0)
   const [autoSwitchNotice, setAutoSwitchNotice] = useState<string | null>(null)
@@ -145,6 +146,16 @@ export default function BomCheckTool({ hasTargetSession, onProbeRefs }: ToolComp
 
   const fileInputRef = useRef<HTMLInputElement>(null)
   const dragDepthRef = useRef<number>(0)
+
+  useEffect(() => {
+    const read = window.pdfCrossProbeDesktop?.readProjectBom
+    if (!read) return
+    let active = true
+    void read().then(file => {
+      if (active && file) setProjectFile(new File([new Uint8Array(file.bytes)], file.name))
+    }).catch(error => { if (active) setLoadError(`无法读取工程 BOM：${error instanceof Error ? error.message : String(error)}`) })
+    return () => { active = false }
+  }, [])
 
   const report: BomCheckReport | null = useMemo(() => {
     if (!workbook) return null
@@ -286,6 +297,11 @@ export default function BomCheckTool({ hasTargetSession, onProbeRefs }: ToolComp
         hidden
         onChange={handleInputChange}
       />
+      {projectFile && <button type="button" className="tool-btn" disabled={isLoading} onClick={() => {
+        const file = projectFile
+        setProjectFile(null)
+        void handleFileSelected(file)
+      }}>检查工程 BOM：{projectFile.name}</button>}
 
       {/* Dropzone */}
       <div

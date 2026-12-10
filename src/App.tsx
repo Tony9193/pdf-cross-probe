@@ -2,18 +2,25 @@ import { Fragment, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, 
 import { PasswordResponses } from 'pdfjs-dist'
 import type { PDFDocumentLoadingTask } from 'pdfjs-dist'
 import { Activity, ArrowLeftRight, ArrowUpCircle, Calculator, Check, ChevronLeft, ChevronRight, ClipboardCheck, Columns2, Cpu, Download, Eraser, ExternalLink, FileDiff, MessageSquareText, Monitor, MonitorUp, Moon, MousePointerClick, PanelLeftClose, PanelLeftOpen, PanelsTopLeft, Pencil, Plus, RefreshCw, Rows2, Search, Settings, Sparkles, Spotlight, Square, Sun, Thermometer, Trash2, Undo2, Wrench, X } from 'lucide-react'
+import { FolderOpen } from 'lucide-react'
 import PdfPane from './PdfPane'
 import ReleaseNotes from './ReleaseNotes'
 import type { ReleasePageTarget } from './releaseNotesParser'
-import { editInk, emptyInk } from './ink'
+import { decodeSidecar, decodeStrokes, editInk, emptyInk, maxSidecarBytes, storedStrokes } from './ink'
 import type { InkAction, InkState, InkTool } from './ink'
 import type { ColoredMatch, Navigation, PasswordPrompt, TextSelection } from './PdfPane'
 import { createPdfTask, getPageAnnotations, indexPage } from './pdf'
 import type { DocumentSession, PageIndex } from './pdf'
 import type { AnnotationSearchEntry } from './annotations'
 import { AnnotationSearchIndex, DocumentSearchIndex, nextMatchIndex, searchCombined, splitKeywords } from './search'
-import type { SearchResult } from './search'
-import type { ReadingMode, ViewSnapshot } from './reading'
+import type { Match, SearchResult } from './search'
+import { emptyViewHistory } from './reading'
+import type { ReadingMode, ViewHistory, ViewSnapshot } from './reading'
+import ReviewSidebar from './ReviewSidebar'
+import type { ReviewTab } from './ReviewSidebar'
+import RevisionCompare from './RevisionCompare'
+import { downloadBlob } from './drawingCapture'
+import type { FileReference, Project, ProjectBridge, ProjectInput, ProjectIssue, ProjectSlot } from './drawingProjects'
 import { TOOL_DEFINITIONS } from './tools/registry.ts'
 import type { ToolId } from './tools/registry.ts'
 import { THEME_STYLES, applyDocumentTheme, getThemeStyleSwatch, normalizeHexColor, normalizeThemeMode, normalizeThemeStyle } from './themes.ts'
@@ -95,7 +102,7 @@ function loadSettings(): AppSettings {
 type LaunchDeliveryOutcome = 'accepted' | 'cancelled' | 'slot-changed'
 type LaunchPayload = {
   targetSlot: number | null
-  files: { id?: string; name: string; bytes: Uint8Array }[]
+  files: ({ id?: string; name: string; bytes: Uint8Array } & Partial<FileReference>)[]
   error?: string
   deliveryId?: string
   expectedSlotIds?: string[]
@@ -136,7 +143,7 @@ type ExternalReplaceConfirm = {
 }
 type UpdateStatus = { phase: string; currentVersion: string; version?: string; notes?: string; message?: string;
   progress?: number; received?: number; total?: number; releasePage?: string }
-type DesktopBridge = {
+type DesktopBridge = ProjectBridge & {
   isDesktop: boolean
   getCacheBudget?: () => Promise<number | null>
   openNewWindow: () => Promise<void>
@@ -175,6 +182,12 @@ type LeftIndexDelta = { id: string; from: number; indexFailures?: number; annota
 
 function termKey(value: string) {
   return value.normalize('NFKC').trim().toUpperCase()
+}
+
+async function fingerprintPdf(bytes: Uint8Array) {
+  const data = bytes as Uint8Array<ArrayBuffer>
+  const digest = await crypto.subtle.digest('SHA-256', data)
+  return Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('')
 }
 
 function PageLinks({ counts, term, onPage }: { counts: Map<number, number>; term: string; onPage: (page: number) => void }) {
@@ -252,6 +265,31 @@ function App() {
   const activeTermIdRef = useRef<string | null>(null)
   const [documents, setDocuments] = useState<(DocumentSession | null)[]>([null, null])
   const [ink, setInk] = useState(() => [emptyInk(''), emptyInk('')])
+  const [histories, setHistories] = useState<ViewHistory[]>([emptyViewHistory, emptyViewHistory])
+  const historiesRef = useRef(histories)
+  historiesRef.current = histories
+  const [jumps, setJumps] = useState<(NonNullable<Parameters<typeof PdfPane>[0]['jump']> | null)[]>([null, null])
+  const [reviewTab, setReviewTab] = useState<ReviewTab>('search')
+  const [netTerms, setNetTerms] = useState(['', ''])
+  const [compareOpen, setCompareOpen] = useState(false)
+  const sidecarInput = useRef<HTMLInputElement>(null)
+  const sidecarSlot = useRef(0)
+  const projectRef = useRef<Project | null>(null)
+  const [project, setProject] = useState<Project | null>(null)
+  const [projectOpen, setProjectOpen] = useState(false)
+  const [projectList, setProjectList] = useState<Pick<Project, 'id' | 'name'>[]>([])
+  const [projectName, setProjectName] = useState('')
+  const [projectIssue, setProjectIssue] = useState<{ id: string; issues: ProjectIssue[] } | null>(null)
+  const projectFiles = useRef<({ id: string; source: FileReference } | null)[]>([null, null])
+  const deferredProjectSlots = useRef<({ id: string; slot: ProjectSlot } | null)[]>([null, null])
+  const projectBom = useRef<FileReference | null>(null)
+  const [projectBomName, setProjectBomName] = useState('')
+  const busyProject = useRef(false)
+  const [projectBusy, setProjectBusy] = useState(false)
+  const [projectMessage, setProjectMessage] = useState('')
+  const savedProjectState = useRef('')
+  const projectWrite = useRef<Promise<unknown>>(Promise.resolve())
+  const projectTimer = useRef(0)
   const inkRef = useRef(ink)
   const [inkTool, setInkTool] = useState<InkTool>({ mode: 'read', color: '#e33c41', width: 2 })
   const inkToolRef = useRef(inkTool)
@@ -260,6 +298,7 @@ function App() {
   function setSlotInk(slot: number, next: InkState) {
     inkRef.current = inkRef.current.map((s, i) => i === slot ? next : s)
     setInk(inkRef.current)
+    scheduleProjectSave()
   }
   function applyInk(slot: number, id: string, action: InkAction, notify: boolean) {
     const state = inkRef.current[slot]
@@ -269,7 +308,7 @@ function App() {
   }
   function confirmDiscard(slots: number[]) {
     const names = slots.filter(s => inkRef.current[s].strokes.length).map(s => s === 0 ? 'A' : 'B')
-    return !names.length || window.confirm(`文档 ${names.join('、')} 的临时笔迹不会保存。丢弃笔迹并继续？`)
+    return !names.length || window.confirm(`替换或关闭文档 ${names.join('、')} 将移除当前批注。继续？`)
   }
   const [remoteLeft, setRemoteLeft] = useState<RemoteDocument | null>(null)
   const remoteLeftRef = useRef(remoteLeft)
@@ -369,13 +408,9 @@ function App() {
   useLayoutEffect(() => {
     if (!guideOpen || externalRequest) { setGuideRect(null); return }
     const measure = () => {
-      const target = (
-        document.querySelector<HTMLElement>('[data-slot="0"] .annot-mode-btn') ??
-        document.querySelector<HTMLElement>('.annot-mode-btn')
-      )
-      if (!target) { setGuideRect(null); return }
-      const box = target.getBoundingClientRect()
-      if (box.width < 1 || box.height < 1) { setGuideRect(null); return }
+      const candidates = document.querySelectorAll<HTMLElement>('.pdf-pane:not(.is-collapsed) :is(.annot-mode-btn, .pane-more-toggle)')
+      const box = Array.from(candidates, element => element.getBoundingClientRect()).find(rect => rect.width >= 1 && rect.height >= 1)
+      if (!box) { setGuideRect(null); return }
       setGuideRect({ left: box.left, top: box.top, width: box.width, height: box.height })
     }
     measure()
@@ -425,8 +460,193 @@ function App() {
       }
       return [term.id, counts]
     })))
+    for (const [slot, term] of netTerms.entries()) {
+      if (reviewTab !== 'nets' || !term) continue
+      for (const match of documents[slot]?.search.search(term, false, true).matches ?? []) {
+        const group = colored[slot].byPage.get(match.page) ?? []
+        if (!group.length) colored[slot].byPage.set(match.page, group)
+        group.push({ ...match, term, color: '#027f84' })
+        colored[slot].count++
+      }
+    }
     return { colored, pageCounts }
-  }, [results, terms])
+  }, [results, terms, reviewTab, netTerms, documents])
+
+  function traceNet(slot: number, value: string) {
+    const term = termKey(value)
+    if (!term || !/^[A-Z0-9_+./#~[\]-]{1,128}$/.test(term)) {
+      setConnectionError('请选中或输入一个完整网名')
+      return
+    }
+    setConnectionError('')
+    setSidebarCollapsed(false); setReviewTab('nets'); setActiveSlot(slot === 0 ? 0 : 1)
+    setNetTerms(current => current.map((item, i) => i === slot ? term : item))
+  }
+
+  function locateNet(slot: number, term: string, hits: Match[]) {
+    const document = documents[slot]
+    if (!document || !hits.length) return
+    changeCollapsed(null)
+    const previous = navigationRef.current[slot]
+    const index = previous?.documentId === document.id && previous.term === term && previous.match.page === hits[0].page
+      ? hits.findIndex(hit => hit.start === previous.match.start) + 1 : 0
+    const next = { id: crypto.randomUUID(), documentId: document.id, match: hits[index % hits.length], term }
+    navigationRef.current = navigationRef.current.map((item, i) => i === slot ? next : item)
+    setNavigation(navigationRef.current)
+  }
+
+  function applySlotHistory(slot: number, history: ViewHistory, broadcastHistory = true) {
+    setHistories(current => current.map((item, i) => i === slot ? history : item))
+    if (slot === 1 && broadcastHistory) channel.current?.postMessage({ type: 'view-history', history })
+  }
+
+  function sidecar(slot: number, kind: 'save' | 'load') {
+    const document = documentsRef.current[slot]
+    if (!document?.fingerprint) return
+    setConnectionError('')
+    if (kind === 'load') { sidecarSlot.current = slot; sidecarInput.current?.click(); return }
+    const blob = new Blob([JSON.stringify({ schema: 1, sha256: document.fingerprint, strokes: storedStrokes(inkRef.current[slot].strokes) })], { type: 'application/json' })
+    if (blob.size > maxSidecarBytes) { setConnectionError('批注超过 4 MiB，无法导出'); return }
+    downloadBlob(blob, `${document.name}.annotations.json`)
+  }
+
+  function nameError(error: unknown) { return error instanceof Error ? error.message : String(error) }
+
+  function updateProject(value: Project) {
+    projectRef.current = value
+    setProject(value)
+  }
+
+  function setBom(value: FileReference | null) {
+    projectBom.current = value
+    setProjectBomName(value?.name ?? '')
+    scheduleProjectSave()
+  }
+
+  function captureProject(name: string, asNew: boolean): ProjectInput {
+    const previous = asNew ? null : projectRef.current
+    const slots = documentsRef.current.map((document, i) => {
+      const deferred = deferredProjectSlots.current[i]
+      if (!asNew && deferred && !document) return deferred.slot
+      if (loadingRef.current[i] || passwordPromptsRef.current[i]) throw new Error('请等本次打开完成或解锁后再保存工程')
+      if (!document) return null
+      const file = projectFiles.current[i]
+      if (!file || file.id !== document.id) throw new Error(`文档 ${i === 0 ? 'A' : 'B'} 无本机文件引用。请从「工程」重新打开 PDF。`)
+      const view = viewsRef.current[i]
+      return { token: file.source.token, sha256: file.source.sha256,
+        view: view?.documentId === document.id ? { page: view.page, scale: view.scale, rotation: view.rotation, mode: view.mode,
+          x: view.x, y: view.y, unscaledY: view.unscaledY } : null,
+        strokes: storedStrokes(inkRef.current[i].id === document.id ? inkRef.current[i].strokes : []) }
+    })
+    return { id: previous?.id ?? null, revision: previous?.revision ?? 0, name, slots, bom: projectBom.current?.token ?? null }
+  }
+
+  function saveProject(name?: string) {
+    clearTimeout(projectTimer.current)
+    const work = projectWrite.current.then(async () => {
+      const desktop = window.pdfCrossProbeDesktop
+      const title = name ?? projectRef.current?.name
+      if (!desktop?.saveProject || !title) return
+      const candidate = captureProject(title, name !== undefined)
+      if (!name && candidate.slots.every(slot => slot === null)) return
+      const signature = JSON.stringify({ name: title, slots: candidate.slots, bom: candidate.bom })
+      if (!name && signature === savedProjectState.current) return
+      const saved = await desktop.saveProject(candidate)
+      savedProjectState.current = signature
+      updateProject(saved)
+      setProjectMessage('')
+    })
+    projectWrite.current = work.catch(error => { setProjectMessage(`工程保存失败：${nameError(error)}`) })
+    return work
+  }
+
+  function scheduleProjectSave() {
+    if (detached || !projectRef.current || busyProject.current) return
+    clearTimeout(projectTimer.current)
+    projectTimer.current = window.setTimeout(() => { void saveProject().catch(error => console.warn('Project auto-save failed:', error)) }, 350)
+  }
+
+  async function projectOperation(run: () => Promise<void>) {
+    if (busyProject.current) return
+    busyProject.current = true
+    clearTimeout(projectTimer.current)
+    setProjectBusy(true); setProjectMessage('')
+    try { await run() } catch (error) { setProjectMessage(nameError(error)) }
+    finally { busyProject.current = false; setProjectBusy(false); scheduleProjectSave() }
+  }
+
+  async function showProjects() {
+    setProjectOpen(true)
+    await projectOperation(async () => { setProjectList(await window.pdfCrossProbeDesktop?.listProjects?.() ?? []) })
+  }
+
+  async function restoreProject(id: string, issue?: ProjectIssue) {
+    await projectOperation(async () => {
+      const desktop = window.pdfCrossProbeDesktop
+      if (!desktop?.openProject) return
+      if (projectRef.current) await saveProject()
+      if (!projectRef.current && !confirmDiscard([0, 1])) return
+      let relink
+      if (issue) {
+        const selection = issue.key === 'bom' ? await desktop.selectProjectFile?.('bom') : await desktop.selectProjectFile?.('pdf')
+        if (!selection) return
+        relink = { key: issue.key, token: selection.token }
+      }
+      const opened = await desktop.openProject(id, relink)
+      if ('cancelled' in opened) return
+      if ('issues' in opened) { setProjectIssue({ id, issues: opened.issues }); return }
+      const verifiedStrokes = opened.slots.map(file => file ? decodeStrokes(file.strokes, Number.MAX_SAFE_INTEGER) : [])
+      if (separated) restore()
+      exitInk()
+      setProjectIssue(null); setCompareOpen(false)
+      updateProject(opened.project)
+      setBom(opened.bom)
+      savedProjectState.current = ''
+      for (const [i, file] of opened.slots.entries()) {
+        closeDocument(i, false)
+        if (!file) continue
+        const docId = crypto.randomUUID()
+        deferredProjectSlots.current[i] = { id: docId, slot: { token: file.token, sha256: file.sha256, view: file.view, strokes: file.strokes } }
+        viewsRef.current[i] = file.view ? { ...file.view, documentId: docId } : null
+        setSlotInk(i, { ...emptyInk(docId), strokes: verifiedStrokes[i] })
+        void loadDocument(i, file.name, file.bytes, docId, undefined, file)
+      }
+      setProjectOpen(false)
+    })
+  }
+
+  const flushProject = useEffectEvent(async (token: string) => {
+    const desktop = window.pdfCrossProbeDesktop
+    let success = false
+    try {
+      if (busyProject.current) throw new Error('仍在切换工程')
+      await saveProject()
+      success = true
+    } catch (error) { console.warn('Project close flush failed:', error) }
+    await desktop?.ackProjectFlush?.(token, success)
+  })
+
+  useEffect(() => {
+    if (detached) return
+    return window.pdfCrossProbeDesktop?.onProjectFlush?.(token => {
+      void flushProject(token).catch(error => setProjectMessage(`无法确认工程保存：${nameError(error)}`))
+    })
+  }, [detached])
+
+  async function importSidecar(slot: number, file: File) {
+    const document = documentsRef.current[slot]
+    if (!document?.fingerprint) return
+    try {
+      if (file.size > maxSidecarBytes) throw new Error('批注文件超过 4 MiB')
+      const strokes = decodeSidecar(await file.text(), document.fingerprint, document.pdf.numPages)
+      if (documentsRef.current[slot]?.id !== document.id) throw new Error('图纸已变更，请重新导入')
+      if (inkRef.current[slot].strokes.length && !window.confirm('用 JSON 中的批注替换当前批注？')) return
+      const state = { ...emptyInk(document.id), strokes }
+      setSlotInk(slot, state)
+      if (slot === 1) channel.current?.postMessage({ type: 'ink-replace', state })
+      setConnectionError('')
+    } catch (error) { setConnectionError(error instanceof Error ? error.message : '无法读取批注 JSON') }
+  }
 
   function canApplyFocus(document: DocumentSession | RemoteDocument | null, target: FocusTarget) {
     if (document?.id !== target.position.documentId) return false
@@ -621,11 +841,17 @@ function App() {
     setRemoteLeft(next)
   }
 
-  async function loadDocument(slot: number, name: string, bytes: Uint8Array, id: string = crypto.randomUUID(), initialPassword?: string) {
+  async function loadDocument(slot: number, name: string, bytes: Uint8Array, id: string = crypto.randomUUID(), initialPassword?: string, source?: FileReference, localFile?: File) {
     if (detached && slot === 0) return
+    setCompareOpen(false)
     // 异步加载或索引完成时用版本号排除已被新文件或取消操作替代的任务。
-    if (inkRef.current[slot].id !== id) setSlotInk(slot, emptyInk(id))
+    if (inkRef.current[slot].id !== id) {
+      setSlotInk(slot, emptyInk(id))
+      applySlotHistory(slot, emptyViewHistory, false)
+    }
     const revision = ++revisions.current[slot]
+    if (deferredProjectSlots.current[slot]?.id !== id) deferredProjectSlots.current[slot] = null
+    projectFiles.current[slot] = source ? { id, source } : null
     readRequests.current[slot] = id
     const previous = tasksRef.current[slot]
     tasksRef.current[slot] = null
@@ -647,6 +873,20 @@ function App() {
       await previous?.destroy()
       if (revisions.current[slot] !== revision) return
       if (!name.toLowerCase().endsWith('.pdf')) throw new Error('仅支持 PDF 文件')
+      const fingerprint = source ? Promise.resolve(source.sha256) : fingerprintPdf(bytes).catch(error => {
+        console.warn('Unable to fingerprint PDF for project and sidecar saving:', error)
+        return undefined
+      })
+      const register = window.pdfCrossProbeDesktop?.registerProjectPdf
+      if (localFile && register) void fingerprint.then(async sha256 => {
+        if (!sha256 || revisions.current[slot] !== revision) return
+        const token = await register(localFile, sha256)
+        if (!token || revisions.current[slot] !== revision) return
+        const reference = { token, sha256, name }
+        projectFiles.current[slot] = { id, source: reference }
+        if (slot === 1) channel.current?.postMessage({ type: 'project-source', id, reference })
+        scheduleProjectSave()
+      }).catch(error => console.warn('Unable to register local PDF for project saving:', error))
       task = createPdfTask(bytes, initialPassword, keepBytes)
       tasksRef.current[slot] = task
       passwordAttempts.current[slot] = 0
@@ -670,8 +910,14 @@ function App() {
         setPasswordPrompts(value => value.map((item, index) => index === slot ? { id, name, incorrect, attempts } : item))
         if (slot === 0) publishLeft({ id, name, indexed: 0, ready: false, waitingPassword: true })
       }
-      const pdf = await task.promise
+      const [pdf, digest] = await Promise.all([task.promise, fingerprint])
       if (revisions.current[slot] !== revision) { await pdf.loadingTask.destroy(); return }
+      const restored = deferredProjectSlots.current[slot]
+      if (restored?.id === id) {
+        decodeStrokes(restored.slot.strokes, pdf.numPages)
+        if (restored.slot.view && restored.slot.view.page > pdf.numPages) throw new Error('保存的工程页码超出当前 PDF 范围')
+        deferredProjectSlots.current[slot] = null
+      }
       passwordCallbacks.current[slot] = null
       pendingFilesRef.current[slot] = null
       setPasswordPrompts(value => value.map((item, index) => index === slot ? null : item))
@@ -679,10 +925,11 @@ function App() {
       let markInitialRaster: () => void = () => {}
       const initialRaster = new Promise<void>(resolve => { markInitialRaster = resolve })
       const retainedBytes = keepBytes ? bytes : new Uint8Array(0)
-      const session: DocumentSession = { id, name, bytes: retainedBytes, password: passwordsRef.current[slot], pdf, pages: [], indexed: 0, indexFailures: 0, ready: false,
+      const session: DocumentSession = { id, name, bytes: retainedBytes, fingerprint: digest, password: passwordsRef.current[slot], pdf, pages: [], indexed: 0, indexFailures: 0, ready: false,
         search: new DocumentSearchIndex(), annotationSearch: new AnnotationSearchIndex(), annotationCount: 0, markInitialRaster }
       setDocuments(value => value.map((item, index) => index === slot ? session : item))
       setLoading(value => value.map((item, index) => index === slot ? false : item))
+      scheduleProjectSave()
       // Avoid contending with the first raster on the parser worker. Hidden or failed panes must still index.
       let timeout = 0
       await Promise.race([initialRaster, new Promise<void>(resolve => { timeout = window.setTimeout(resolve, 1800) })])
@@ -771,7 +1018,11 @@ function App() {
 
   function closeDocument(slot: number, notify = true) {
     if (notify && !confirmDiscard([slot])) return
+    setCompareOpen(false)
+    projectFiles.current[slot] = null
+    deferredProjectSlots.current[slot] = null
     setSlotInk(slot, emptyInk(''))
+    applySlotHistory(slot, emptyViewHistory, false)
     const id = documentsRef.current[slot]?.id ?? readRequests.current[slot]
     cancelPassword(slot, false)
     documentsRef.current = documentsRef.current.map((value, index) => index === slot ? null : value)
@@ -784,6 +1035,7 @@ function App() {
     if (pendingSourceRef.current?.slot === slot) pendingSourceRef.current = null
     viewsRef.current[slot] = null
     if (notify && slot === 1) channel.current?.postMessage({ type: 'close-file', id })
+    scheduleProjectSave()
   }
 
   function openNewWindow() {
@@ -809,10 +1061,10 @@ function App() {
     if (!opened) setConnectionError('工具窗口未打开，请允许弹出窗口后重试')
   }
 
-  async function loadBytesToSlot(slot: 0 | 1, name: string, bytes: Uint8Array, id: string = crypto.randomUUID()) {
+  async function loadBytesToSlot(slot: 0 | 1, name: string, bytes: Uint8Array, id: string = crypto.randomUUID(), source?: FileReference) {
     readRequests.current[slot] = id
-    if (slot === 1) channel.current?.postMessage({ type: 'file', file: { id, name, bytes } })
-    await loadDocument(slot, name, bytes, id)
+    if (slot === 1) channel.current?.postMessage({ type: 'file', file: { id, name, bytes, source } })
+    await loadDocument(slot, name, bytes, id, undefined, source)
   }
 
   function applyExternalOpenRequest(next: ExternalOpenRequest | null) {
@@ -943,7 +1195,9 @@ function App() {
       if (payload.deliveryId) void desktop?.ackLaunchDelivery?.(payload.deliveryId, outcome).catch(() => {})
     }
     if (payload.error) { setConnectionError(payload.error); ack('cancelled'); return }
-    if (detached || !payload?.files?.length) { ack('cancelled'); return }
+    if (detached || busyProject.current || !payload?.files?.length) { ack('cancelled'); return }
+    const launch = (slot: 0 | 1, file: LaunchPayload['files'][number]) => loadBytesToSlot(slot, file.name, file.bytes, file.id,
+      file.token && file.sha256 ? { token: file.token, sha256: file.sha256, name: file.name } : undefined)
     const affectedSlots = payload.targetSlot === 0 || payload.targetSlot === 1
       ? [payload.targetSlot]
       : payload.files.length >= 2 ? [0, 1] : [0]
@@ -966,27 +1220,28 @@ function App() {
     if (payload.targetSlot === 0 || payload.targetSlot === 1) {
       const target = payload.targetSlot
       if (collapsedPane === target) changeCollapsed(null)
-      void loadBytesToSlot(target, payload.files[0].name, payload.files[0].bytes, payload.files[0].id)
+      void launch(target, payload.files[0])
       return
     }
     if (payload.files.length >= 2) {
       changeCollapsed(null)
-      void loadBytesToSlot(0, payload.files[0].name, payload.files[0].bytes, payload.files[0].id)
-      void loadBytesToSlot(1, payload.files[1].name, payload.files[1].bytes, payload.files[1].id)
+      void launch(0, payload.files[0])
+      void launch(1, payload.files[1])
       return
     }
     if (collapsedPane === 0) changeCollapsed(null)
-    void loadBytesToSlot(0, payload.files[0].name, payload.files[0].bytes, payload.files[0].id)
+    void launch(0, payload.files[0])
   })
 
   async function loadFile(slot: number, file: File) {
+    if (busyProject.current) return
     const id = crypto.randomUUID(); readRequests.current[slot] = id
     try {
       const bytes = new Uint8Array(await file.arrayBuffer())
       if (readRequests.current[slot] !== id) return
       if (!confirmDiscard([slot])) { readRequests.current[slot] = documentsRef.current[slot]?.id ?? id; return }
       if (slot === 1) channel.current?.postMessage({ type: 'file', file: { id, name: file.name, bytes } })
-      await loadDocument(slot, file.name, bytes, id)
+      await loadDocument(slot, file.name, bytes, id, undefined, undefined, file)
     } catch (error) {
       if (readRequests.current[slot] !== id) return
       cancelPassword(slot)
@@ -1029,7 +1284,7 @@ function App() {
         setSeparated(true)
         const right = documentsRef.current[1]
         const rightFile: DocumentInfo | null = right ? { id: right.id, name: right.name, bytes: right.bytes, password: right.password } : pendingFilesRef.current[1]
-        communication.postMessage({ type: 'state', state: { ...stateRef.current, settings: settingsRef.current }, left: leftSnapshot(), right: rightFile, rightInk: inkRef.current[1], rightView: viewsRef.current[1], targets: snapshotFocus() })
+        communication.postMessage({ type: 'state', state: { ...stateRef.current, settings: settingsRef.current }, left: leftSnapshot(), right: rightFile, rightInk: inkRef.current[1], rightView: viewsRef.current[1], rightHistory: historiesRef.current[1], rightSource: projectFiles.current[1]?.source, targets: snapshotFocus() })
       } else if (message.type === 'state') {
         const state = message.state as SharedState
         setKeywordState(state.terms); stateRef.current = state
@@ -1043,20 +1298,30 @@ function App() {
         if ('left' in message) receiveLeft(message.left)
         if (message.rightView) viewsRef.current[1] = message.rightView
         if (message.right && message.rightInk?.id === message.right.id) setSlotInk(1, message.rightInk)
-        if (message.right) void loadDocument(1, message.right.name, new Uint8Array(message.right.bytes), message.right.id, message.right.password)
+        if (message.right) void loadDocument(1, message.right.name, new Uint8Array(message.right.bytes), message.right.id, message.right.password, message.rightSource)
+        if (message.rightHistory) applySlotHistory(1, message.rightHistory, false)
         if (message.targets) applyFocus(message.targets)
         else if (message.focus) locate(message.focus)
       } else if (message.type === 'settings' && message.settings) {
         setSettings(message.settings)
-      } else if (message.type === 'file') void loadDocument(1, message.file.name, new Uint8Array(message.file.bytes), message.file.id, message.file.password)
+      } else if (message.type === 'file') void loadDocument(1, message.file.name, new Uint8Array(message.file.bytes), message.file.id, message.file.password, message.file.source)
       else if (message.type === 'password' && readRequests.current[1] === message.id) submitPassword(1, message.password, false)
       else if (message.type === 'cancel-file' && readRequests.current[1] === message.id) cancelPassword(1, false)
       else if (message.type === 'close-file' && (documentsRef.current[1]?.id ?? readRequests.current[1]) === message.id) closeDocument(1, false)
       else if (message.type === 'ink') applyInk(1, message.id, message.action, false)
+      else if (message.type === 'ink-replace' && message.state?.id === inkRef.current[1].id) setSlotInk(1, message.state)
+      else if (message.type === 'view-history') applySlotHistory(1, message.history, false)
+      else if (message.type === 'project-source' && readRequests.current[1] === message.id) {
+        projectFiles.current[1] = { id: message.id, source: message.reference }; scheduleProjectSave()
+      }
       else if (message.type === 'left-index') receiveLeft(message.left)
       else if (message.type === 'left-delta') receiveLeftDelta(message.delta)
       else if (message.type === 'left-resync' && !detached && indexReceiver.current) communication.postMessage({ type: 'left-index', left: leftSnapshot() })
-      else if (message.type === 'view') viewsRef.current[message.slot] = message.view
+      else if (message.type === 'view' && (message.slot === 0 || message.slot === 1)) {
+        if (message.view?.documentId === documentsRef.current[message.slot]?.id) {
+          viewsRef.current[message.slot] = message.view; scheduleProjectSave()
+        }
+      }
       else if (message.type === 'closed' && !detached) { indexReceiver.current = false; childWindow.current = null; setSeparated(false) }
       else if (message.type === 'restore' && detached) window.close()
       else if (message.type === 'focus') {
@@ -1121,8 +1386,17 @@ function App() {
     const onKeyDown = (event: KeyboardEvent) => {
       const target = event.target as HTMLElement | null
       const editable = Boolean(target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT' || target.isContentEditable))
+      if (compareOpen || projectOpen) {
+        if (event.key === 'Escape') {
+          event.preventDefault()
+          if (compareOpen) setCompareOpen(false)
+          else if (!busyProject.current) setProjectOpen(false)
+        }
+        return
+      }
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'f') {
         event.preventDefault()
+        setReviewTab('search')
         setSidebarCollapsed(false)
         window.setTimeout(() => { searchInputRef.current?.focus(); searchInputRef.current?.select() }, 20)
         return
@@ -1152,7 +1426,7 @@ function App() {
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [guideOpen, guideHoverChoice, toolboxOpen, settingsOpen, externalRequest?.requestId, externalConfirm, updateOpen, externalSubmitting, separated, collapsedPane])
+  }, [guideOpen, guideHoverChoice, toolboxOpen, settingsOpen, externalRequest?.requestId, externalConfirm, updateOpen, externalSubmitting, separated, collapsedPane, compareOpen, projectOpen])
 
   useEffect(() => {
     const annotModeChanged = previousSearchAnnotations.current !== searchAnnotations
@@ -1233,6 +1507,8 @@ function App() {
   const splitAxis = stacked ? 'vertical' : 'horizontal'
   const split = splitSizes[splitAxis]
   const activeCollapsed = visibleSlots.length === 2 ? collapsedPane : null
+  const reviewSlot = !visibleSlots.includes(activeSlot) || activeCollapsed === activeSlot ? (visibleSlots.find(slot => slot !== activeCollapsed) ?? firstSlot) : activeSlot
+  const comparing = Boolean(compareOpen && documents[0] && documents[1] && !separated && !detached)
   const visualSplit = activeCollapsed === firstSlot ? 0 : activeCollapsed === secondSlot ? 100 : (dragSplit ?? split)
   const panesAnimated = dragSplit === null || activeCollapsed !== null
   const persistSplits = (nextSplits: { horizontal: number; vertical: number }, nextVertical = vertical) => {
@@ -1382,7 +1658,7 @@ function App() {
   }, [hasVisibleDocument])
 
   return <main className="app-shell">
-    <header className="app-header">
+    <header className="app-header" inert={comparing || projectOpen || undefined}>
       <div className="brand">
         <button className="icon-button sidebar-toggle" title={sidebarCollapsed ? `展开搜索栏 (${modKeyLabel}+F)` : '收起搜索栏'} aria-label={sidebarCollapsed ? '展开搜索栏' : '收起搜索栏'} aria-pressed={!sidebarCollapsed} onClick={() => setSidebarCollapsed(value => !value)}>
           {sidebarCollapsed ? <PanelLeftOpen size={18} /> : <PanelLeftClose size={18} />}
@@ -1397,7 +1673,14 @@ function App() {
         ) : (
           <div className="ink-toolbar" role="toolbar" aria-label="临时画笔工具">
             <button className="ink-button" title="自由画笔" aria-label="临时画笔" aria-pressed={inkTool.mode === 'draw'}
-              onClick={() => setInkTool(t => ({ ...t, mode: t.mode === 'draw' ? 'read' : 'draw' }))}><Pencil size={15} /><span>画笔</span></button>
+              onClick={() => setInkTool(t => ({ ...t, mode: t.mode === 'draw' && (!t.shape || t.shape === 'pen') ? 'read' : 'draw', shape: 'pen' }))}><Pencil size={15} /><span>画笔</span></button>
+            <select aria-label="批注形状" value={inkTool.shape ?? 'pen'} onChange={event => {
+              const shape = event.target.value
+              if (shape === 'pen' || shape === 'rect' || shape === 'arrow' || shape === 'highlight' || shape === 'note') setInkTool(t => ({ ...t, mode: 'draw', shape }))
+            }}><option value="pen">自由笔</option><option value="rect">红框</option><option value="arrow">箭头</option>
+              <option value="highlight">荧光笔</option><option value="note">文字便签</option></select>
+            {inkTool.mode === 'draw' && inkTool.shape === 'note' && <input className="ink-note" aria-label="便签文字" maxLength={160}
+              value={inkTool.text ?? ''} placeholder="输入文字后点图面" onChange={event => setInkTool(t => ({ ...t, text: event.target.value }))} />}
             <input className="ink-color" aria-label="画笔颜色" title="画笔颜色" type="color" value={inkTool.color}
               onChange={e => setInkTool(t => ({ ...t, mode: 'draw', color: e.target.value }))} />
             <select className="ink-width" aria-label="画笔粗细" title="画笔粗细" value={inkTool.width}
@@ -1411,6 +1694,10 @@ function App() {
             <button className="ink-button ink-exit" title="退出画笔 (Esc)" aria-label="退出画笔" onClick={exitInk}><X size={15} /></button>
           </div>
         )}
+        {!detached && !separated && <button className="command icon-command" title="版本对比：A 旧版，B 新版" aria-label="版本对比" disabled={!documents[0] || !documents[1]} onClick={() => { exitInk(); setCompareOpen(true) }}>
+          <FileDiff size={16} /><span>版本对比</span></button>}
+        {!detached && window.pdfCrossProbeDesktop?.listProjects && <button className="command icon-command" title={project ? `工程：${project.name}` : '本机工程'}
+          aria-label="本机工程" onClick={() => void showProjects()}><FolderOpen size={16} /><span>{project ? `工程：${project.name}` : '工程'}</span></button>}
         <button className="command icon-command" title="新建窗口" aria-label="新建窗口" onClick={openNewWindow}><Plus size={16} /><span>新建窗口</span></button>
         {!detached && !separated && <button className="command icon-command" title="互换 A/B 面板位置" aria-pressed={swapped} onClick={() => setSwapped(value => !value)}><ArrowLeftRight size={16} /><span>互换 A/B</span></button>}
         {!detached && !separated && !narrow && <div className="segmented"><button title="左右分屏" aria-pressed={!vertical} onClick={() => { changeCollapsed(null); setVertical(false); persistSplits(splitSizes, false) }}><Columns2 size={17} /></button><button title="上下分屏" aria-pressed={vertical} onClick={() => { changeCollapsed(null); setVertical(true); persistSplits(splitSizes, true) }}><Rows2 size={17} /></button></div>}
@@ -1459,7 +1746,28 @@ function App() {
       </div>
     </header>
     {connectionError && <div className="error" role="alert">{connectionError}</div>}
-    <div className="workspace"><aside className={`search-sidebar ${sidebarCollapsed ? 'is-collapsed' : ''}`} inert={sidebarCollapsed || undefined}>
+    {projectMessage && !projectOpen && <div role="alert" className="error">{projectMessage}</div>}
+    <input type="file" ref={sidecarInput} accept=".json,application/json" hidden onChange={event => {
+      const file = event.currentTarget.files?.[0]
+      if (file) void importSidecar(sidecarSlot.current, file)
+      event.currentTarget.value = ''
+    }} />
+    <div className="workspace" inert={comparing || projectOpen || undefined}><aside className={`search-sidebar ${sidebarCollapsed ? 'is-collapsed' : ''}`} inert={sidebarCollapsed || undefined}>
+      <div className="review-tabs" aria-label="侧栏视图">
+        {([['search', '搜索'], ['outline', '目录'], ['thumbnails', '缩略图'], ['nets', '网络']] as const).map(([tab, label]) =>
+          <button key={tab} aria-pressed={reviewTab === tab} onClick={() => setReviewTab(tab)}>{label}</button>)}
+      </div>
+      {reviewTab !== 'search' ? <>
+        <div className="review-tabs" aria-label="浏览文档">
+          {visibleSlots.map(slot => <button key={slot} aria-pressed={reviewSlot === slot} onClick={() => { changeCollapsed(null); setActiveSlot(slot === 0 ? 0 : 1) }}>{slot === 0 ? '文档 A' : '文档 B'}</button>)}
+        </div>
+        <ReviewSidebar key={`${reviewSlot}:${documents[reviewSlot]?.id ?? ''}`} tab={reviewTab} slot={reviewSlot} session={documents[reviewSlot]}
+          page={viewsRef.current[reviewSlot]?.page} net={netTerms[reviewSlot]} onNet={term => traceNet(reviewSlot, term)}
+          onHit={(term, hits) => locateNet(reviewSlot, term, hits)} onJump={target => {
+            const document = documents[reviewSlot]
+            if (document) setJumps(current => current.map((item, i) => i === reviewSlot ? { ...target, id: crypto.randomUUID(), documentId: document.id } : item))
+          }} />
+      </> : <>
       <div className="sidebar-title"><h2>联动搜索</h2><span className="term-count-pill">{terms.length} 个关键词</span></div>
       <form onSubmit={event => { event.preventDefault(); addTerms(splitKeywords(input)); setInput('') }}>
         <textarea ref={searchInputRef} aria-label="关键词" placeholder={'每行输入位号或网络名\n例如：R3501 / VDD_IO'} value={input}
@@ -1504,6 +1812,7 @@ function App() {
         })}
       </section>)}</div>
       <footer className="sidebar-footer"><span>PDF.js · {import.meta.env.DEV ? '开发验证版' : '离线引擎'}</span><span>{modKeyLabel}+F 搜索 · F3 跳处</span></footer>
+      </>}
     </aside>
     <div ref={panesRef} className={`panes ${stacked ? 'vertical' : ''} ${visibleSlots.length === 1 ? 'single' : ''} ${panesAnimated ? 'panes-animated' : ''}`}
       style={visibleSlots.length === 2 ? (stacked
@@ -1531,9 +1840,11 @@ function App() {
         onFile={file => void loadFile(slot, file)} onSample={name => void loadSample(slot, name)}
         onClose={() => closeDocument(slot)}
         onPasswordSubmit={password => submitPassword(slot, password)} onPasswordCancel={() => cancelPassword(slot)}
-        onTerm={(value, selection) => addTerms([value], { slot, selection })}
-        onSearchValue={value => { setSidebarCollapsed(false); addTerms([value]) }}
-        onViewChange={(_documentId, _page, view) => { if (view) { viewsRef.current[slot] = view; channel.current?.postMessage({ type: 'view', slot, view }) } }}
+        onTerm={(value, selection) => reviewTab === 'nets' && !sidebarCollapsed ? traceNet(slot, value) : addTerms([value], { slot, selection })}
+        onSearchValue={value => { setSidebarCollapsed(false); setReviewTab('search'); addTerms([value]) }}
+        active={reviewSlot === slot && !comparing} viewHistory={histories[slot]} onViewHistory={history => applySlotHistory(slot, history)}
+        jump={jumps[slot] ?? undefined} onTraceSelection={text => traceNet(slot, text)} onSidecar={kind => sidecar(slot, kind)}
+        onViewChange={(_documentId, _page, view) => { if (view) { viewsRef.current[slot] = view; channel.current?.postMessage({ type: 'view', slot, view }); scheduleProjectSave() } }}
         onTolerant={value => { const next = tolerant.map((item, index) => index === slot ? value : item); setTolerant(next); broadcast({ ...stateRef.current, tolerant: next }) }} /></Fragment>)}
       {visibleSlots.length === 2 && ([0, 1] as const).map(slot => {
         const visible = activeCollapsed === slot
@@ -1550,6 +1861,54 @@ function App() {
         </button>
       })}
     </div></div>
+    {projectOpen && <div className="modal-backdrop" onClick={() => { if (!projectBusy) setProjectOpen(false) }}>
+      <section className="project-dialog" role="dialog" aria-modal="true" aria-label="本机工程" onClick={event => event.stopPropagation()}>
+        <header><h2>本机工程</h2><button aria-label="关闭工程面板" disabled={projectBusy} onClick={() => setProjectOpen(false)}><X size={17} /></button></header>
+        <p>仅保存本机文件引用、批注及查看位置，不复制文件，也不保存密码。</p>
+        {project && <p>当前工程：<strong>{project.name}</strong></p>}
+        {projectMessage && <p role="alert" className="error">{projectMessage}</p>}
+        {projectBusy && <p role="status">正在处理工程…</p>}
+        <div className="project-files">
+          {([0, 1] as const).map(slot => <button key={slot} disabled={projectBusy} onClick={() => void projectOperation(async () => {
+            const file = await window.pdfCrossProbeDesktop?.selectProjectFile?.('pdf')
+            if (!file || !confirmDiscard([slot])) return
+            changeCollapsed(null)
+            void loadBytesToSlot(slot, file.name, file.bytes, undefined, file)
+            setProjectOpen(false)
+          })}>选择本机 PDF · {slot === 0 ? 'A' : 'B'}</button>)}
+          <button disabled={projectBusy} onClick={() => void projectOperation(async () => {
+            const file = await window.pdfCrossProbeDesktop?.selectProjectFile?.('bom')
+            if (file) { setBom(file); if (projectRef.current) await saveProject() }
+          })}>关联 BOM</button>
+          {projectBomName && <><span>{projectBomName}</span>
+            <button disabled={projectBusy} onClick={() => void projectOperation(async () => { if (projectBom.current) await window.pdfCrossProbeDesktop?.openProjectBom?.(projectBom.current.token) })}>在 BOM 体检中打开</button>
+            <button disabled={projectBusy} onClick={() => setBom(null)}>取消关联</button></>}
+        </div>
+        <form onSubmit={event => {
+          event.preventDefault()
+          void projectOperation(async () => {
+            if (projectRef.current) await saveProject()
+            await saveProject(projectName.trim())
+            setProjectName('')
+            setProjectList(await window.pdfCrossProbeDesktop?.listProjects?.() ?? [])
+          })
+        }}>
+          <input aria-label="工程名称" maxLength={80} placeholder="命名当前工程" value={projectName} onChange={event => setProjectName(event.target.value)} />
+          <button className="search-command" type="submit" disabled={projectBusy || !projectName.trim() || !documents.some(Boolean)}>保存为工程</button>
+        </form>
+        <div className="project-list">
+          {projectList.map(item => <button className="review-page" disabled={projectBusy}
+            key={item.id} onClick={() => void restoreProject(item.id)}>{item.name}{item.id === project?.id ? '（当前）' : ''}</button>)}
+          {!projectList.length && <small>尚无已保存的工程。</small>}
+        </div>
+        {projectIssue && <div className="project-issues" role="status">
+          <strong>工程尚未打开，原窗口内容已保留。</strong>
+          {projectIssue.issues.map(issue => <p key={issue.key}><span>{issue.name} · {issue.message}</span>
+            <button disabled={projectBusy} onClick={() => void restoreProject(projectIssue.id, issue)}>重新定位 {issue.key === 'bom' ? 'BOM' : issue.key === 0 ? 'A' : 'B'}</button></p>)}
+          <button disabled={projectBusy} onClick={() => void restoreProject(projectIssue.id)}>重试打开</button>
+        </div>}
+      </section>
+    </div>}
     {settingsOpen && <div className="modal-backdrop" onClick={() => setSettingsOpen(false)}>
       <div className="settings-modal" role="dialog" aria-modal="true" aria-label="偏好设置" onClick={event => event.stopPropagation()}>
         <header className="modal-header">
@@ -1823,6 +2182,7 @@ function App() {
           {updateStatus.phase === 'ready' && <><p>安装将关闭所有查看器窗口。原图不会修改，加密图纸需重新输入密码。</p>
             <button className="search-command" onClick={() => {
               if (window.confirm('关闭所有查看器窗口并重启安装更新？')) void window.pdfCrossProbeDesktop?.installUpdate().then(setUpdateStatus)
+                .catch(error => { setUpdateOpen(false); setConnectionError(nameError(error)) })
             }}><RefreshCw size={16} />重启全部窗口并安装</button></>}
           {updateStatus.phase === 'error' && <button className="command" onClick={() => void window.pdfCrossProbeDesktop?.checkForUpdates(true).then(setUpdateStatus)}><RefreshCw size={16} />重试检查</button>}
           <button className="command" onClick={() => void window.pdfCrossProbeDesktop?.openUpdatePage()}><ExternalLink size={16} />GitHub 手动下载</button>
@@ -1933,6 +2293,8 @@ function App() {
         </div>
       </div>
     </div>}
+    {comparing && documents[0] && documents[1] && <RevisionCompare old={documents[0]} next={documents[1]}
+      budget={windowCachePixels ?? undefined} onClose={() => setCompareOpen(false)} />}
   </main>
 }
 export default App

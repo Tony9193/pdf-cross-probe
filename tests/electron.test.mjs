@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { createHash, generateKeyPairSync, sign } from 'node:crypto'
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, watch, writeFileSync } from 'node:fs'
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, watch, writeFileSync } from 'node:fs'
 import { spawn, spawnSync } from 'node:child_process'
 import { once } from 'node:events'
 import { createRequire } from 'node:module'
@@ -21,6 +21,111 @@ function resolveDefaultPackagedExecutable(outputDir) {
   if (process.platform === 'darwin') return path.resolve(outputDir, `mac${archSuffix}/PDF Cross Probe.app/Contents/MacOS/PDF Cross Probe`)
   return path.resolve(outputDir, `linux${archSuffix}-unpacked/pdf-cross-probe`)
 }
+
+test('review: desktop projects switch and reopen references, annotations and BOM after restart and relink', { timeout: 150000 }, async () => {
+  const config = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'))
+  const packaged = path.resolve(process.env.PDF_TEST_EXECUTABLE ?? resolveDefaultPackagedExecutable(config.build.directories.output))
+  const executablePath = !process.env.PDF_TEST_SOURCE && existsSync(packaged) ? packaged : undefined
+  const temporary = mkdtempSync(path.join(tmpdir(), 'drawing-review-'))
+  const original = path.join(temporary, 'review-a.pdf'), moved = path.join(temporary, 'relocated-a.pdf')
+  const board = path.join(temporary, 'review-b.pdf'), bom = path.join(temporary, 'board.csv')
+  const profile = path.join(temporary, 'profile')
+  const env = { ...process.env, PDF_CROSS_PROBE_MOCK_REGISTRY: '1' }
+  let app
+  async function start() {
+    app = await _electron.launch({ executablePath, args: [...(executablePath ? [] : [path.resolve('.')]), `--user-data-dir=${profile}`], env })
+    const window = await app.firstWindow()
+    await window.evaluate(() => {
+      const key = 'pdf-cross-probe:settings:v1'
+      localStorage.setItem(key, JSON.stringify({ ...JSON.parse(localStorage.getItem(key) || '{}'), guideCompleted: true, autoCheckUpdates: false }))
+    })
+    await window.reload()
+    await window.getByRole('button', { name: '本机工程' }).waitFor()
+    await app.evaluate(({ dialog }) => {
+      dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [globalThis.syntheticProjectSelection] })
+    })
+    return window
+  }
+  try {
+    const pdf = await PDFDocument.create(), font = await pdf.embedFont(StandardFonts.Helvetica)
+    for (const term of ['C1', 'C2']) pdf.addPage([720, 610]).drawText(term, { x: 110, y: 240, font })
+    const initial = Buffer.from(await pdf.save())
+    writeFileSync(original, initial)
+    writeFileSync(board, initial)
+    writeFileSync(bom, 'Reference,Quantity,Part Number\nC1,1,TEST001\n')
+    let window = await start()
+    const openProjects = () => window.getByRole('button', { name: '本机工程' }).click()
+    const slot = i => window.locator(`[data-slot="${i}"]`)
+    const ready = i => slot(i).locator('.pane-status').filter({ hasText: /文字索引完成/ }).waitFor()
+    for (const [index, file] of [original, board].entries()) {
+      await slot(index).locator('input[type=file]').setInputFiles(file)
+      await ready(index)
+    }
+    await slot(0).getByTitle('下一页').click()
+    await slot(0).getByTitle('顺时针旋转 90°').click()
+    await slot(0).locator('.paper[data-page="2"] .textLayer span').filter({ hasText: 'C2' }).waitFor()
+    await window.getByRole('button', { name: '临时画笔', exact: true }).click()
+    await slot(0).locator('.pdf-scroll').evaluate(element => element.scrollTo(0, 0))
+    const layer = slot(0).locator('.ink-layer[data-mode="draw"]')
+    const point = await layer.evaluate(el => {
+      const viewport = el.closest('.pdf-scroll').getBoundingClientRect(), sheet = el.getBoundingClientRect()
+      const x = Math.max(sheet.left, viewport.left) + 70, y = Math.max(sheet.top, viewport.top) + 120
+      return { x, y, target: document.elementFromPoint(x, y)?.getAttribute('class') }
+    })
+    assert.equal(point.target, 'ink-layer', JSON.stringify(point))
+    await window.mouse.move(point.x, point.y); await window.mouse.down()
+    await window.mouse.move(point.x + 15, point.y + 23, { steps: 5 }); await window.mouse.up()
+    await slot(0).locator('.ink-layer [data-stroke]').waitFor({ timeout: 8000 })
+    await window.getByRole('button', { name: '退出画笔' }).click()
+    await openProjects()
+    await app.evaluate((_electron, file) => { globalThis.syntheticProjectSelection = file }, bom)
+    await window.getByRole('button', { name: '关联 BOM', exact: true }).click()
+    await window.getByText('board.csv', { exact: true }).waitFor()
+    await window.getByRole('textbox', { name: '工程名称' }).fill('Review One')
+    await window.getByRole('button', { name: '保存为工程' }).click()
+    await window.getByRole('button', { name: 'Review One（当前）' }).waitFor()
+    await window.getByRole('button', { name: '关闭工程面板' }).click()
+    await slot(0).getByTitle('顺时针旋转 90°').click()
+    await window.waitForFunction(() => document.querySelector('[data-slot="0"]')?.dataset.rotation === '180')
+    await openProjects()
+    await window.getByRole('textbox', { name: '工程名称' }).fill('Review Two')
+    await window.getByRole('button', { name: '保存为工程' }).click()
+    await window.getByRole('button', { name: 'Review Two（当前）' }).waitFor()
+    await window.getByRole('button', { name: '关闭工程面板' }).click()
+    await slot(0).getByTitle('上一页').click()
+    await slot(0).locator('.paper[data-page="1"] .textLayer span').filter({ hasText: 'C1' }).waitFor()
+    await openProjects()
+    await window.getByRole('button', { name: 'Review One', exact: true }).click()
+    await ready(0); await ready(1)
+    await slot(0).locator('.paper[data-page="2"] .ink-layer [data-stroke]').waitFor()
+    await app.close(); app = undefined
+    renameSync(original, moved)
+    window = await start()
+    await openProjects()
+    await window.getByRole('button', { name: 'Review One', exact: true }).click()
+    await window.getByText('工程尚未打开，原窗口内容已保留。').waitFor()
+    const different = await PDFDocument.create()
+    different.addPage([720, 610])
+    writeFileSync(original, await different.save())
+    await window.getByRole('button', { name: '重试打开' }).click()
+    await window.getByText('review-a.pdf · 内容已更换').waitFor()
+    await app.evaluate((_electron, file) => { globalThis.syntheticProjectSelection = file }, moved)
+    await window.getByRole('button', { name: '重新定位 A' }).click()
+    await ready(0); await ready(1)
+    await slot(0).locator('.paper[data-page="2"] .ink-layer [data-stroke]').waitFor()
+    assert.equal(await slot(0).getAttribute('data-rotation'), '180')
+    await openProjects()
+    const bomWindow = app.waitForEvent('window')
+    await window.getByRole('button', { name: '在 BOM 体检中打开' }).click()
+    const tool = await bomWindow
+    await tool.getByRole('button', { name: '检查工程 BOM：board.csv' }).waitFor()
+    assert.deepEqual(readFileSync(moved), initial)
+    assert.deepEqual(readFileSync(board), initial)
+  } finally {
+    await app?.close()
+    rmSync(temporary, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+  }
+})
 
 test('desktop updater processes trusted redirects and rejects untrusted or endless redirects', { timeout: 60000 }, async () => {
   const configuration = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'))
@@ -578,7 +683,9 @@ test('relaunch creates independent blank windows and external PDF launches route
     await coldModal.waitFor({ timeout: 15000 })
     assert.ok((await coldModal.textContent()).includes('proj1-sch.pdf'))
     await coldModal.getByRole('button', { name: '新建工作区 · 放入 A' }).click()
-    await workspace1.locator('[data-slot="0"] .pane-status').filter({ hasText: /文字索引完成/ }).waitFor({ timeout: 30000 })
+    await workspace1.locator('[data-slot="0"] .pane-status').filter({ hasText: /文字索引完成/ }).waitFor({ timeout: 30000 }).catch(async error => {
+      throw new Error(`${error.message}\nViewer alerts: ${await workspace1.getByRole('alert').allTextContents()}`)
+    })
     assert.equal(app.windows().length, 1)
     assert.equal(await workspace1.locator('[data-slot="0"] .pane-header strong').textContent(), 'proj1-sch.pdf')
 
@@ -700,7 +807,14 @@ test('relaunch creates independent blank windows and external PDF launches route
     const pairedWinEvent = app.waitForEvent('window')
     await workspace2.getByRole('dialog', { name: '选择打开位置' }).getByRole('button', { name: '新建工作区并载入 A + B' }).click()
     const pairedWorkspace = await pairedWinEvent
-    await pairedWorkspace.locator('[data-slot="0"] .pane-status').filter({ hasText: /文字索引完成/ }).waitFor({ timeout: 30000 })
+    await pairedWorkspace.locator('[data-slot="0"] .pane-status').filter({ hasText: /文字索引完成/ }).waitFor({ timeout: 30000 }).catch(async error => {
+      const readState = async window => ({
+        alerts: await window.getByRole('alert').allTextContents(),
+        files: await window.locator('.pane-header strong').allTextContents(),
+        status: await window.locator('.pane-status').allTextContents(),
+      })
+      throw new Error(`${error.message}\nPaired window: ${JSON.stringify(await readState(pairedWorkspace))}\nRequest host: ${JSON.stringify(await readState(workspace2))}`)
+    })
     await pairedWorkspace.locator('[data-slot="1"] .pane-status').filter({ hasText: /文字索引完成/ }).waitFor({ timeout: 30000 })
     assert.equal(await pairedWorkspace.locator('[data-slot="0"] .pane-header strong').textContent(), 'proj1-sch.pdf')
     assert.equal(await pairedWorkspace.locator('[data-slot="1"] .pane-header strong').textContent(), 'proj1-pcb.pdf')
@@ -818,6 +932,7 @@ test('external open commits once across slow read races, host close, and cancell
       await ws1.waitForTimeout(50)
     }
     await ws1.locator('[data-slot="0"] input[type=file]').setInputFiles(swappedA)
+    await ws1.locator('[data-slot="0"] .pane-header strong').filter({ hasText: /^swapped-a\.pdf$/ }).waitFor()
     await ws1.locator('[data-slot="0"] .pane-status').filter({ hasText: /文字索引完成/ }).waitFor({ timeout: 30000 })
     await app.evaluate((_electron, p) => globalThis.__releaseRead(p), slowPdf)
     await modal1.getByRole('alert').filter({ hasText: '目标面板的图纸已发生变化' }).waitFor({ timeout: 15000 })
@@ -851,11 +966,16 @@ test('external open commits once across slow read races, host close, and cancell
 
     // 3. Cancelled ink discard keeps original drawing, ink, and clean workspace status (not stuck in 加载中), and next queued file still opens.
     await ws1.locator('.app-header').getByRole('button', { name: '临时画笔', exact: true }).click()
-    const inkLayer = ws1.locator('[data-slot="0"] .ink-layer')
+    const inkLayer = ws1.locator('[data-slot="0"] .ink-layer[data-mode="draw"]')
     await inkLayer.waitFor()
-    const box = await inkLayer.boundingBox()
-    await ws1.mouse.move(box.x + 50, box.y + 60); await ws1.mouse.down()
-    await ws1.mouse.move(box.x + 90, box.y + 80, { steps: 5 }); await ws1.mouse.up()
+    const point = await inkLayer.evaluate(element => {
+      const view = element.closest('.pdf-scroll').getBoundingClientRect()
+      const sheet = element.getBoundingClientRect()
+      return { x: Math.max(view.left, sheet.left) + 70, y: Math.max(view.top, sheet.top) + 120 }
+    })
+    await ws1.waitForFunction(({ x, y }) => document.elementFromPoint(x, y)?.closest('.ink-layer[data-mode="draw"]') != null, point)
+    await ws1.mouse.move(point.x, point.y); await ws1.mouse.down()
+    await ws1.mouse.move(point.x + 40, point.y + 20, { steps: 5 }); await ws1.mouse.up()
     await ws1.locator('[data-slot="0"] path[data-stroke]').waitFor()
     await ws1.keyboard.press('Escape')
 
@@ -865,7 +985,9 @@ test('external open commits once across slow read races, host close, and cancell
     ws1.once('dialog', dialog => dialog.dismiss())
     await modal1.getByRole('button', { name: '工作区 1 替换 A' }).click()
     await modal1.getByRole('button', { name: '确认替换' }).click()
-    await modal1.getByRole('alert').filter({ hasText: '已取消替换，原图纸和笔迹已保留' }).waitFor({ timeout: 15000 })
+    await modal1.getByRole('alert').filter({ hasText: '已取消替换，原图纸和笔迹已保留' }).waitFor({ timeout: 15000 }).catch(async error => {
+      throw new Error(`${error.message}\nViewer alerts: ${await ws1.getByRole('alert').allTextContents()}`)
+    })
     assert.equal(await ws1.locator('[data-slot="0"] .pane-header strong').textContent(), 'swapped-a.pdf')
     assert.equal(await ws1.locator('[data-slot="0"] path[data-stroke]').count(), 1)
     assert.ok(!(await modal1.textContent()).includes('加载中'))

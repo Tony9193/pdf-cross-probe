@@ -12,6 +12,7 @@ export function createRenderQueue(limit: number) {
         if (!next || priority < next.priority() ||
           (priority === next.priority() && next.pane === lastPane && job.pane !== lastPane)) next = job
       }
+
       if (!next) return
       pending.splice(pending.indexOf(next), 1)
       next.start()
@@ -45,3 +46,5 @@ export function createRenderQueue(limit: number) {
     })
   }
 }
+
+export const acquirePdfRenderSlot = createRenderQueue(2)

@@ -22,6 +22,7 @@ export type DocumentSession = {
   name: string
   bytes: Uint8Array
   password?: string
+  fingerprint?: string
   pdf: PDFDocumentProxy
   pages: PageIndex[]
   indexed: number

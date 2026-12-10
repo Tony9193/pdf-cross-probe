@@ -4,8 +4,9 @@ const fsPromises = require('node:fs/promises')
 const os = require('node:os')
 const path = require('node:path')
 const { promisify } = require('node:util')
-const { randomUUID } = require('node:crypto')
+const { createHash, randomUUID } = require('node:crypto')
 const { createMemoryPolicy, sampleSystemMemoryKB } = require('./memory-budget.cjs')
+const { createProjectStore, validateProjectPayload, readReference, checkPath } = require('./review-projects.cjs')
 
 const execFileAsync = promisify(execFile)
 const maxExternalPdfBytes = 512 * 1024 * 1024
@@ -25,6 +26,7 @@ let closing = false
 let updateCleanupComplete = false
 let lastFocusedMainWindow
 let updater
+let projectStore
 let nextWorkspaceNumber = 1
 const mainWindows = new Map()
 const windowOwners = new Map()
@@ -471,6 +473,125 @@ function handleViewerIPC(name, callback) {
   })
 }
 
+function addProjectReference(owner, file, kind, sha256) {
+  const references = mainWindows.get(owner).projectReferences
+  const existing = [...references].find(([, ref]) => ref.path === file && ref.kind === kind && ref.sha256 === sha256)
+  if (existing) return existing[0]
+  if (references.size >= 1024) throw new Error('本窗口打开的工程文件过多，请新建窗口')
+  const token = randomUUID()
+  references.set(token, { path: checkPath(file, kind), kind, sha256 })
+  return token
+}
+
+function handleProject(name, callback, childAllowed = false) {
+  handleViewerIPC(`desktop:project-${name}`, (owner, event, ...args) => {
+    if (!childAllowed && event.sender !== owner.webContents) throw new Error('仅主查看窗口可管理工程')
+    return callback(owner, mainWindows.get(owner), ...args)
+  })
+}
+
+handleProject('register-pdf', (owner, _context, file, sha256) => {
+  if (!/^[a-f0-9]{64}$/.test(sha256)) throw new Error('无效的 PDF 指纹')
+  return addProjectReference(owner, file, 'pdf', sha256)
+}, true)
+handleProject('list', () => projectStore.list())
+handleProject('save', async (owner, context, payload) => {
+  const value = validateProjectPayload(payload, context.projectReferences)
+  if (value.id && (value.id !== context.activeProject || [...mainWindows].some(([other, ctx]) => other !== owner && ctx.activeProject === value.id))) {
+    throw new Error('工程未在此窗口打开，或已被其他窗口占用')
+  }
+  const saved = await projectStore.save(value)
+  context.activeProject = saved.id
+  return saved
+})
+handleProject('select-file', async (owner, _context, kind) => {
+  if (kind !== 'pdf' && kind !== 'bom') throw new Error('未知工程文件类型')
+  const selection = await dialog.showOpenDialog(owner, { properties: ['openFile'], filters: kind === 'pdf' ?
+    [{ name: 'PDF', extensions: ['pdf'] }] : [{ name: 'BOM', extensions: ['xlsx', 'xlsm', 'csv', 'tsv'] }] })
+  const file = selection.filePaths[0]
+  if (selection.canceled || !file) return null
+  const value = await readReference(file, kind, checkReadablePdf)
+  const token = addProjectReference(owner, file, kind, value.sha256)
+  return { name: value.name, token, sha256: value.sha256, ...(kind === 'pdf' ? { bytes: value.bytes } : {}) }
+}, true)
+
+handleProject('open', async (owner, context, id, relink) => {
+  if (typeof id !== 'string' || !/^[0-9a-f-]{36}$/.test(id)) throw new Error('无效的工程编号')
+  if ([...mainWindows].some(([other, ctx]) => other !== owner && (ctx.activeProject === id || ctx.openingProject === id))) {
+    throw new Error('此工程已在另一个窗口打开')
+  }
+  if (context.openingProject) throw new Error('正在打开工程')
+  context.openingProject = id
+  try {
+    const saved = await projectStore.get(id)
+    let modified = false
+    if (relink != null) {
+      const kind = relink.key === 'bom' ? 'bom' : 'pdf'
+      if (relink.key !== 0 && relink.key !== 1 && relink.key !== 'bom') throw new Error('无效的工程文件位置')
+      const previous = kind === 'bom' ? saved.bom : saved.slots[relink.key]
+      const reference = context.projectReferences.get(relink.token)
+      if (!previous || !reference || reference.kind !== kind) throw new Error('无效的工程文件引用')
+      if (previous.sha256 !== reference.sha256) {
+        const answer = await dialog.showMessageBox(owner, { type: 'warning', buttons: ['取消', '用新版替换'], defaultId: 0, cancelId: 0,
+          message: kind === 'pdf' ? '选择的 PDF 与原文件内容不同，替换后将清除此栏旧批注和查看位置。' : '选择的 BOM 与原文件内容不同，确认使用新版。' })
+        if (answer.response !== 1) return { cancelled: true }
+      }
+      const updated = { ...previous, path: reference.path, sha256: reference.sha256,
+        ...(kind === 'pdf' && previous.sha256 !== reference.sha256 ? { view: null, strokes: [] } : {}) }
+      if (kind === 'bom') saved.bom = updated
+      else saved.slots[relink.key] = updated
+      modified = true
+    }
+    const issues = []
+    async function open(ref, key) {
+      if (!ref) return null
+      const kind = key === 'bom' ? 'bom' : 'pdf'
+      try {
+        const file = await readReference(ref.path, kind, checkReadablePdf)
+        if (file.sha256 !== ref.sha256) throw new Error('内容已更换')
+        return { name: file.name, sha256: file.sha256, token: addProjectReference(owner, ref.path, kind, file.sha256),
+          ...(kind === 'pdf' ? { bytes: file.bytes, view: ref.view, strokes: ref.strokes } : {}) }
+      } catch (error) {
+        const message = error.code ? '文件缺失或不可读' : error.message
+        issues.push({ key, name: path.basename(ref.path), message })
+        return null
+      }
+    }
+    const slots = []
+    for (const [index, ref] of saved.slots.entries()) slots.push(await open(ref, index))
+    const bom = await open(saved.bom, 'bom')
+    if (modified) {
+      const metadata = await projectStore.save(saved)
+      saved.revision = metadata.revision
+      if (context.activeProject === id) context.activeProject = null
+    }
+    if (issues.length) return { issues }
+    context.activeProject = id
+    return { project: { id, name: saved.name, revision: saved.revision }, slots, bom }
+  } finally { context.openingProject = null }
+})
+
+handleProject('flush-ack', (_owner, context, token, result) => {
+  if (token === context.flushToken) context.resolveProjectFlush?.(result === true)
+})
+
+function flushProject(owner, context) {
+  if (!context.activeProject) return Promise.resolve(true)
+  if (context.projectFlush) return context.projectFlush
+  const token = randomUUID()
+  context.flushToken = token
+  let timer
+  context.projectFlush = new Promise(resolve => {
+    context.resolveProjectFlush = resolve
+    timer = setTimeout(() => resolve(false), 12000)
+    owner.webContents.send('desktop:project-flush', token)
+  }).finally(() => {
+    clearTimeout(timer)
+    context.projectFlush = null; context.resolveProjectFlush = null; context.flushToken = null
+  })
+  return context.projectFlush
+}
+
 handleViewerIPC('desktop:consume-launch-queue', (owner, event) => {
   if (event.sender !== owner.webContents) throw new Error('Untrusted launch queue consumer')
   const context = mainWindows.get(owner)
@@ -586,7 +707,8 @@ handleViewerIPC('desktop:resolve-external-open', async (owner, event, decision) 
         throw new Error(check.error)
       }
       const body = await fsPromises.readFile(item.path)
-      loaded.push({ id: randomUUID(), name: item.name, bytes: new Uint8Array(body.buffer, body.byteOffset, body.byteLength) })
+      loaded.push({ id: randomUUID(), name: item.name, sha256: createHash('sha256').update(body).digest('hex'),
+        bytes: new Uint8Array(body.buffer, body.byteOffset, body.byteLength) })
     }
   } catch {
     if (!stillActive()) return { ok: false, reason: 'stale', request: null }
@@ -622,7 +744,10 @@ handleViewerIPC('desktop:resolve-external-open', async (owner, event, decision) 
   current.committing = true
   const outcome = await commitLaunchToWindow(targetWindow, {
     targetSlot: current.paired ? null : slot,
-    files: loaded,
+    files: loaded.map((file, index) => {
+      try { return { ...file, token: addProjectReference(targetWindow, current.files[index].path, 'pdf', file.sha256) } }
+      catch (error) { console.warn('Unable to register an external PDF for project saving:', error); return file }
+    }),
     ...(expectedSlotIds ? { expectedSlotIds } : {}),
   })
   if (outcome !== 'accepted') {
@@ -675,7 +800,11 @@ handleViewerIPC('desktop:update-check', (_owner, _event, manual) => {
 })
 handleViewerIPC('desktop:update-download', () => updater.download())
 handleViewerIPC('desktop:update-cancel', () => updater.cancel())
-handleViewerIPC('desktop:update-install', () => updater.install())
+handleViewerIPC('desktop:update-install', async () => {
+  const saved = await Promise.all([...mainWindows].map(([window, context]) => flushProject(window, context)))
+  if (saved.some(ok => !ok)) throw new Error('未能保存所有工程，暂不安装更新')
+  return updater.install()
+})
 handleViewerIPC('desktop:update-page', (_owner, _event, target) => {
   if (target === undefined || target === null || target === 'latest') {
     return shell.openExternal(updater.releasePage)
@@ -703,7 +832,7 @@ function verifyViewerOrToolSender(event) {
   throw new Error('Untrusted request')
 }
 
-function createToolWindow(toolId, targetSession = '') {
+function createToolWindow(toolId, targetSession = '', projectBom = null) {
   if (closing || updater?.getStatus().phase === 'installing') throw new Error('Application update is in progress')
   const spec = toolSpecs.get(toolId)
   if (!spec) throw new Error('Invalid tool identifier')
@@ -722,7 +851,7 @@ function createToolWindow(toolId, targetSession = '') {
   })
   const id = window.webContents.id
   let windowClosing = false
-  toolWindows.set(id, { window, token: toolToken, targetSession: safeSession })
+  toolWindows.set(id, { window, token: toolToken, targetSession: safeSession, projectBom })
   secureWindow(window)
   window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
   window.once('ready-to-show', () => window.show())
@@ -776,6 +905,19 @@ ipcMain.handle('desktop:open-tool-window', (event, toolId) => {
   createToolWindow(String(toolId ?? ''), caller.sessionId)
   return { ok: true }
 })
+handleProject('open-bom', (owner, context, token) => {
+  const ref = context.projectReferences.get(token)
+  if (ref?.kind !== 'bom') throw new Error('未关联可访问的 BOM')
+  createToolWindow('bom_check', context.sessionId, ref)
+})
+ipcMain.handle('desktop:project-read-bom', async event => {
+  verifyViewerOrToolSender(event)
+  const ref = toolWindows.get(event.sender.id)?.projectBom
+  if (!ref) return null
+  const file = await readReference(ref.path, 'bom', checkReadablePdf)
+  if (file.sha256 !== ref.sha256) throw new Error('工程 BOM 内容已更换，请重新关联')
+  return file
+})
 ipcMain.handle('desktop:focus-session', (event, requestedSession) => {
   const caller = verifyViewerOrToolSender(event)
   const targetSession = typeof requestedSession === 'string' && requestedSession ? requestedSession : caller.sessionId
@@ -806,6 +948,8 @@ function createMainWindow(options = {}) {
     closing: false,
     initialColdStart: options.initialColdStart === true,
     slots: emptySlots(),
+    projectReferences: new Map(),
+    activeProject: null,
   }
   mainWindows.set(window, context)
   windowOwners.set(window.webContents.id, window)
@@ -838,7 +982,28 @@ function createMainWindow(options = {}) {
     if (activeExternalOpen?.ready) sendExternalOpenView(activeExternalOpen.hostWindow)
   })
   window.once('ready-to-show', () => window.show())
-  window.on('close', () => {
+  window.on('close', event => {
+    if (context.activeProject && !context.allowProjectClose && updater?.getStatus().phase !== 'installing') {
+      event.preventDefault()
+      if (context.confirmingProjectClose) return
+      context.confirmingProjectClose = true
+      void (async () => {
+        try {
+          const flushed = await flushProject(window, context)
+          if (window.isDestroyed()) return
+          if (!flushed) {
+            const answer = await dialog.showMessageBox(window, { type: 'warning', buttons: ['继续编辑', '不保存并关闭'], defaultId: 0, cancelId: 0,
+              message: '无法保存工程的最新查看位置或批注。' })
+            if (answer.response !== 1) { closing = false; return }
+          }
+          context.allowProjectClose = true
+          if (closing) app.quit()
+          else window.close()
+        } catch (error) { console.warn('Unable to finish saving project before close:', error); closing = false }
+        finally { context.confirmingProjectClose = false }
+      })()
+      return
+    }
     context.closing = true
     failDeliveriesForWindow(window)
     for (const child of context.children) if (!child.isDestroyed()) child.close()
@@ -864,6 +1029,7 @@ function createMainWindow(options = {}) {
 
 app.whenReady().then(async () => {
   if (!gotSingleInstanceLock) return
+  projectStore = createProjectStore(app.getPath('userData'))
   if (process.platform === 'darwin') {
     Menu.setApplicationMenu(Menu.buildFromTemplate([
       { role: 'appMenu' },

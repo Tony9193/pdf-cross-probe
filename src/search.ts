@@ -87,7 +87,7 @@ export class DocumentSearchIndex {
     return this.anyText
   }
 
-  search(keyword: string, forceTolerant = false): SearchResult {
+  search(keyword: string, forceTolerant = false, exactOnly = false): SearchResult {
     const query = normalize(keyword.trim()).value
     if (!query) return { mode: forceTolerant ? 'tolerant' : 'exact', matches: [] }
     let entry = this.cache.get(query)
@@ -123,6 +123,7 @@ export class DocumentSearchIndex {
       entry.tolerantSnapshot ??= { mode: 'tolerant', matches: [...entry.contained] }
       return entry.tolerantSnapshot
     }
+    if (exactOnly) return entry.exactSnapshot ??= { mode: 'exact', matches: [...entry.exact] }
     // 未强制宽松搜索时，全文有完整标识符匹配就优先返回它们；否则回退到包含匹配。
     if (entry.exact.length) {
       entry.exactSnapshot ??= { mode: 'exact', matches: [...entry.exact] }

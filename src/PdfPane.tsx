@@ -2,7 +2,7 @@ import { useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState }
 import type { RefObject } from 'react'
 import { TextLayer } from 'pdfjs-dist'
 import type { PDFPageProxy, RenderTask } from 'pdfjs-dist'
-import { BookOpen, Check, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Copy, FilePlus2, Hand, Lock, MessageSquareText, MousePointer2, Pin, RotateCw, Scan, Search, X, ZoomIn, ZoomOut } from 'lucide-react'
+import { ArrowLeft, ArrowRight, BookOpen, Check, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Copy, Ellipsis, FilePlus2, Hand, Lock, MessageSquareText, MousePointer2, Pin, RotateCw, Scan, ScanLine, Search, X, ZoomIn, ZoomOut } from 'lucide-react'
 import { getPageAnnotations, getPageText, indexPage } from './pdf'
 import type { PageAnnotation } from './annotations'
 import InkLayer from './InkLayer'
@@ -10,11 +10,14 @@ import type { InkAction, InkState, InkTool } from './ink'
 import type { DocumentSession, PageIndex } from './pdf'
 import { keywordAt } from './search'
 import type { Match } from './search'
-import { flowPage, pageLayout, visiblePages, wheelPage } from './reading'
-import type { ReadingMode, ViewSnapshot, WheelState } from './reading'
-import { createRenderQueue } from './renderQueue'
+import { emptyViewHistory, flowPage, pageLayout, stepViewHistory, visiblePages, wheelPage } from './reading'
+import type { ReadingMode, ViewHistory, ViewSnapshot, WheelState } from './reading'
+import { acquirePdfRenderSlot as acquireRenderSlot } from './renderQueue'
 import { needsDetail, overlap } from './detailRegion'
 import type { DetailRegion, Region } from './detailRegion'
+import { captureDrawing, domBox, downloadBlob } from './drawingCapture'
+import { intersectBoxes } from './reviewRaster'
+import type { Box } from './reviewRaster'
 import 'pdfjs-dist/web/pdf_viewer.css'
 
 export type ColoredMatch = Match & { term: string; color: string }
@@ -42,7 +45,6 @@ const hoverMoveResetPx = 3
 const maxScale = 32
 const detailPixelBudget = 6000000
 const maxCachedTextDivs = 30000
-const acquireRenderSlot = createRenderQueue(2)
 const noMatches: ColoredMatch[] = []
 type PreparedPage = {
   key: string; index: PageIndex; divs: HTMLElement[]; buffer: HTMLCanvasElement
@@ -191,6 +193,12 @@ type Props = {
   onTerm: (term: string, selection: TextSelection) => void; onTolerant: (value: boolean) => void
   onSearchValue?: (term: string) => void
   onViewChange?: (documentId: string, page: number, view?: ViewSnapshot) => void
+  active?: boolean
+  viewHistory?: ViewHistory
+  onViewHistory?: (history: ViewHistory) => void
+  jump?: { id: string; documentId: string; page: number; point?: [number, number] }
+  onTraceSelection?: (text: string) => void
+  onSidecar?: (kind: 'save' | 'load') => void
 }
 
 export default function PdfPane(props: Props) {
@@ -230,6 +238,15 @@ export default function PdfPane(props: Props) {
   const [handTool, setHandTool] = useState(false)
   const [annotationMode, setAnnotationMode] = useState(false)
   const [activeCard, setActiveCard] = useState<ActiveAnnotationCard | null>(null)
+  const [captureArea, setCaptureArea] = useState<(Box & { left: number; top: number }) | null>(null)
+  const captureStart = useRef<{ x: number; y: number } | null>(null)
+  const captureJob = useRef<AbortController | null>(null)
+  const [captureBusy, setCaptureBusy] = useState(false)
+  const [captureMessage, setCaptureMessage] = useState('')
+  const [captureFallback, setCaptureFallback] = useState<Blob | null>(null)
+  const [moreTools, setMoreTools] = useState(false)
+  const toolbarRef = useRef<HTMLDivElement>(null)
+  const moreToolsButton = useRef<HTMLButtonElement>(null)
   const activeCardRef = useRef<ActiveAnnotationCard | null>(null)
   activeCardRef.current = activeCard
   const [showEmptyFields, setShowEmptyFields] = useState(false)
@@ -251,6 +268,9 @@ export default function PdfPane(props: Props) {
   const fileRef = useRef<HTMLInputElement>(null)
   const passwordRef = useRef<HTMLInputElement>(null)
   const lastNavigation = useRef('')
+  const seenNavigation = useRef('')
+  const [readyNavigation, setReadyNavigation] = useState('')
+  const seenJump = useRef('')
   const pointerStart = useRef<{ x: number; y: number } | null>(null)
   const committedKey = useRef('')
   const committedBuffer = useRef<HTMLCanvasElement | null>(null)
@@ -279,6 +299,79 @@ export default function PdfPane(props: Props) {
     if (wasCollapsed.current && !props.collapsed) expandingUntil.current = performance.now() + 360
     wasCollapsed.current = Boolean(props.collapsed)
   }, [props.collapsed])
+
+  useEffect(() => {
+    setCaptureArea(null); setCaptureMessage(''); setCaptureFallback(null); setCaptureBusy(false)
+    setMoreTools(false)
+    return () => { captureJob.current?.abort(); captureJob.current = null; captureStart.current = null }
+  }, [session?.id])
+
+  useEffect(() => {
+    if (!moreTools) return
+    const closeOutside = (event: PointerEvent) => {
+      if (event.target instanceof Node && !toolbarRef.current?.contains(event.target)) setMoreTools(false)
+    }
+    const closeWithEscape = (event: KeyboardEvent) => {
+      const button = moreToolsButton.current
+      if (event.key !== 'Escape' || !button?.getClientRects().length || props.collapsed) return
+      event.preventDefault(); event.stopImmediatePropagation()
+      setMoreTools(false); button.focus()
+    }
+    document.addEventListener('pointerdown', closeOutside)
+    window.addEventListener('keydown', closeWithEscape, true)
+    return () => {
+      document.removeEventListener('pointerdown', closeOutside)
+      window.removeEventListener('keydown', closeWithEscape, true)
+    }
+  }, [moreTools, props.collapsed])
+
+  useEffect(() => {
+    if (!captureArea) return
+    const cancel = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return
+      event.preventDefault(); event.stopImmediatePropagation()
+      setCaptureArea(null); captureStart.current = null
+    }
+    window.addEventListener('keydown', cancel, true)
+    return () => window.removeEventListener('keydown', cancel, true)
+  }, [captureArea])
+
+  function screenshot(selection?: Box) {
+    const scroll = scrollRef.current
+    if (!session || !scroll || captureJob.current) return
+    const origin = domBox(scroll)
+    const view = { ...origin, width: scroll.clientWidth, height: scroll.clientHeight }
+    const papers = Array.from(scroll.querySelectorAll<HTMLElement>(readingMode === 'continuous-scroll' ? '.page-slot[data-flow-page]' : '.paper[data-page]'))
+    const pages = papers.map(element => ({ number: Number(element.dataset.flowPage ?? element.dataset.page), box: domBox(element) }))
+    const range = selection ? intersectBoxes(view, selection) : view
+    const slices = range ? pages.flatMap(({ box }) => intersectBoxes(box, range) ?? []) : []
+    if (!slices.length) { setCaptureMessage('选区内没有可复制的图面'); return }
+    const x = Math.min(...slices.map(box => box.x)), y = Math.min(...slices.map(box => box.y))
+    const area = { x, y, width: Math.max(...slices.map(box => box.x + box.width)) - x,
+      height: Math.max(...slices.map(box => box.y + box.height)) - y }
+    const abort = new AbortController()
+    captureJob.current = abort
+    setCaptureBusy(true); setCaptureMessage('正在生成 PNG…'); setCaptureFallback(null)
+    const image = captureDrawing(session.pdf, rotation, pages, area, props.ink.strokes, slot, abort.signal, props.cachePixels)
+    let write: Promise<{ ok: boolean; error?: unknown }>
+    try {
+      write = navigator.clipboard.write([new ClipboardItem({ 'image/png': image.then(value => value.blob) })])
+        .then(() => ({ ok: true }), error => ({ ok: false, error }))
+    } catch (error) { write = Promise.resolve({ ok: false, error }) }
+    void image.then(async value => {
+      const result = await write
+      if (abort.signal.aborted) return
+      if (!result.ok) {
+        console.warn('PNG clipboard write failed:', result.error)
+        setCaptureFallback(value.blob)
+      }
+      setCaptureMessage(`${result.ok ? '已复制' : '无法写入剪贴板，可另存 PNG'} · ${value.width} × ${value.height}`)
+    }, error => {
+      if (!abort.signal.aborted) setCaptureMessage(error instanceof Error ? error.message : '无法生成 PNG')
+    }).finally(() => {
+      if (captureJob.current === abort) { captureJob.current = null; setCaptureBusy(false) }
+    })
+  }
 
   const sizes = useMemo(() => {
     if (!pageMetadata || !metadata.estimate || readingMode !== 'continuous-scroll') return []
@@ -337,7 +430,7 @@ export default function PdfPane(props: Props) {
   }
 
   const reportView = useEffectEvent(() => {
-    if (props.embeddedPage || !session || pendingView.current) return
+    if (props.embeddedPage || props.collapsed || !session || pendingView.current) return
     const view = captureView()
     if (view) lastView.current = view
     props.onViewChange?.(session.id, pageNumber, view ?? undefined)
@@ -438,8 +531,52 @@ export default function PdfPane(props: Props) {
     setReadingMode(mode)
   }
 
-  function goToPage(number: number, edge: 'top' | 'bottom' = 'top') {
+  function recordJump() {
+    const view = pendingView.current ?? captureView()
+    if (!view) return
+    const history = props.viewHistory ?? emptyViewHistory
+    props.onViewHistory?.({ past: [...history.past.filter(item => item.documentId === view.documentId).slice(-99), view], future: [] })
+  }
+
+  function restoreSnapshot(view: ViewSnapshot) {
+    changeReadingMode(view.mode)
+    pendingAutoFit.current = ''
+    cancelAnimationFrame(wheelFrame.current); wheelFrame.current = 0
+    activeZoom.current = null; zoomAnchor.current = null
+    pendingEdge.current = null; pendingView.current = view
+    lastNavigation.current = navigation?.id ?? ''
+    setReadyNavigation('')
+    queuedScale.current = view.scale
+    setScale(view.scale); setRotation(view.rotation); setPageNumber(view.page); setVisible([view.page])
+    setViewRevision(value => value + 1)
+  }
+
+  function stepHistory(direction: -1 | 1) {
+    const current = pendingView.current ?? captureView()
+    const step = current && stepViewHistory(props.viewHistory ?? emptyViewHistory, current, direction)
+    if (!step) return false
+    props.onViewHistory?.(step.history)
+    restoreSnapshot(step.target)
+    return true
+  }
+
+  const handleHistoryKey = useEffectEvent((event: KeyboardEvent) => {
+    if (!props.active || props.collapsed || tool.mode !== 'read' || event.defaultPrevented ||
+      document.querySelector('.modal-backdrop, .guide-spotlight-overlay, .toolbox-popover') ||
+      (event.target instanceof HTMLElement && event.target.closest('input, textarea, select, [contenteditable="true"]'))) return
+    if (event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey &&
+      (event.key === 'ArrowLeft' || event.key === 'ArrowRight') && stepHistory(event.key === 'ArrowLeft' ? -1 : 1)) event.preventDefault()
+  })
+  useEffect(() => {
+    if (props.embeddedPage) return
+    const listener = (event: KeyboardEvent) => handleHistoryKey(event)
+    window.addEventListener('keydown', listener)
+    return () => window.removeEventListener('keydown', listener)
+  }, [props.embeddedPage])
+
+  function goToPage(number: number, edge: 'top' | 'bottom' = 'top', remember = true) {
     const next = Math.max(1, Math.min(session?.pdf.numPages ?? 1, number))
+    if (remember && next !== pageNumber) recordJump()
     clearHoverTimer()
     if (readingMode !== 'continuous-scroll' && next !== pageNumber) setActiveCard(null)
     pendingView.current = null; activeZoom.current = null; zoomAnchor.current = null
@@ -514,11 +651,25 @@ export default function PdfPane(props: Props) {
     setRotation(value => (value + 90) % 360)
   }, [props.rotationTrigger])
 
-  useEffect(() => {
-    if (!props.embeddedPage && navigation && navigation.documentId === session?.id) {
-      if (navigation.match.page !== pageNumber) goToPage(navigation.match.page)
-    }
+  useLayoutEffect(() => {
+    if (props.embeddedPage || !navigation || navigation.documentId !== session?.id || seenNavigation.current === navigation.id) return
+    seenNavigation.current = navigation.id
+    if (lastNavigation.current === navigation.id || navigation.preservePosition) return
+    recordJump()
+    if (navigation.match.page !== pageNumber) goToPage(navigation.match.page, 'top', false)
+    setReadyNavigation(navigation.id)
+    setViewRevision(value => value + 1)
   }, [navigation, session?.id])
+
+  useEffect(() => {
+    const jump = props.jump
+    if (props.embeddedPage || !jump || jump.documentId !== session?.id || seenJump.current === jump.id) return
+    seenJump.current = jump.id
+    if (jump.point && session) {
+      recordJump()
+      restoreSnapshot({ documentId: session.id, page: jump.page, scale, rotation, mode: readingMode, x: jump.point[0], y: jump.point[1], screenY: 0 })
+    } else goToPage(jump.page)
+  }, [props.jump, session?.id])
 
   useEffect(() => {
     reportView()
@@ -964,6 +1115,7 @@ export default function PdfPane(props: Props) {
 
   useLayoutEffect(() => {
     if (!navigation || navigation.documentId !== session?.id || navigation.match.page !== pageNumber || lastNavigation.current === navigation.id) return
+    if (!props.embeddedPage && readyNavigation !== navigation.id) return
     if (navigation.preservePosition) { lastNavigation.current = navigation.id; return }
     const scroll = scrollRef.current
     if (props.collapsed || !scroll || scroll.clientWidth < 1 || scroll.clientHeight < 1) return
@@ -978,7 +1130,7 @@ export default function PdfPane(props: Props) {
       top: Math.max(0, (target.top + target.height / 2) * scale + pageOffset - scroll.clientHeight / 2), behavior: 'instant',
     })
     if (performance.now() >= expandingUntil.current) lastNavigation.current = navigation.id
-  }, [rectangles, navigation, pageNumber, session?.id, props.collapsed, viewRevision, props.parentViewRevision])
+  }, [rectangles, navigation, pageNumber, session?.id, props.collapsed, viewRevision, props.parentViewRevision, readyNavigation])
 
   useEffect(() => {
     const scroll = scrollRef.current
@@ -1420,6 +1572,12 @@ export default function PdfPane(props: Props) {
     data-slot={slot} data-rotation={rotation} inert={props.collapsed || undefined}
     data-reading-mode={readingMode} data-annotation-mode={effectiveAnnotationMode ? 'on' : 'off'}
     onPointerDownCapture={() => props.onActivate?.()}
+    onMouseDown={event => {
+      if (tool.mode === 'read' && (event.button === 3 || event.button === 4) &&
+        !(event.target instanceof HTMLElement && event.target.closest('input,textarea,select,[contenteditable="true"]')) &&
+        !document.querySelector('.modal-backdrop, .guide-spotlight-overlay, .toolbox-popover') &&
+        stepHistory(event.button === 3 ? -1 : 1)) event.preventDefault()
+    }}
     onDragOver={event => { event.preventDefault(); setDragging(true) }}
     onDragLeave={event => { if (!event.currentTarget.contains(event.relatedTarget as Node)) setDragging(false) }}
     onDrop={event => { event.preventDefault(); setDragging(false); const file = event.dataTransfer.files[0]; if (file) props.onFile(file) }}>
@@ -1431,8 +1589,8 @@ export default function PdfPane(props: Props) {
         const file = event.target.files?.[0]; if (file) props.onFile(file); event.target.value = ''
       }} />
     </header>
-    <div className="pane-toolbar">
-      <button title="上一页" disabled={!session || pageNumber <= 1} onClick={() => goToPage(pageNumber - 1)}><ChevronLeft size={17} /></button>
+    <div className="pane-toolbar" ref={toolbarRef}>
+      <button className="pane-page-step" title="上一页" disabled={!session || pageNumber <= 1} onClick={() => goToPage(pageNumber - 1)}><ChevronLeft size={17} /></button>
       <input aria-label={`文档 ${slot === 0 ? 'A' : 'B'} 页码`} type="number" min={1} max={session?.pdf.numPages ?? 1} disabled={!session}
         value={pageDraft?.base === pageNumber ? pageDraft.value : pageNumber}
         onChange={event => {
@@ -1451,8 +1609,15 @@ export default function PdfPane(props: Props) {
           if (event.key === 'Enter') event.currentTarget.blur()
           else if (event.key === 'Escape') { setPageDraft(null); event.currentTarget.blur() }
         }} />
-      <span>/ {session?.pdf.numPages ?? 0}</span>
-      <button title="下一页" disabled={!session || pageNumber >= session.pdf.numPages} onClick={() => goToPage(pageNumber + 1)}><ChevronRight size={17} /></button><i />
+      <span className="pane-page-total" title={`共 ${session?.pdf.numPages ?? 0} 页`}>/ {session?.pdf.numPages ?? 0}</span>
+      <button className="pane-page-step" title="下一页" disabled={!session || pageNumber >= session.pdf.numPages} onClick={() => goToPage(pageNumber + 1)}><ChevronRight size={17} /></button>
+      <button title="整页适配" disabled={!session} onClick={() => void fitPage(pageNumber, rotation, true)}><Scan size={17} /></button>
+      <button className="pane-more-toggle" ref={moreToolsButton} type="button" title="更多图纸工具" aria-label={`文档 ${slot === 0 ? 'A' : 'B'} 更多工具`}
+        aria-expanded={moreTools} aria-controls={`pane-more-${slot}`}
+        onPointerDown={event => event.preventDefault()} onClick={() => setMoreTools(value => !value)}><Ellipsis size={18} /></button>
+      <div id={`pane-more-${slot}`} className={`pane-more-panel ${moreTools ? 'is-open' : ''}`}>
+      <i /><button title="后退 (Alt+←)" disabled={!props.viewHistory?.past.length} onClick={() => stepHistory(-1)}><ArrowLeft size={16} /></button>
+      <button title="前进 (Alt+→)" disabled={!props.viewHistory?.future.length} onClick={() => stepHistory(1)}><ArrowRight size={16} /></button>
       <button title="缩小" disabled={!session || scale <= 0.1} onClick={() => changeScale(Math.max(0.1, scale / 1.25))}><ZoomOut size={17} /></button>
       <input className="zoom-value" aria-label={`文档 ${slot === 0 ? 'A' : 'B'} 缩放百分比`} title="缩放百分比" type="number" min={10} max={maxScale * 100} step={10} disabled={!session}
         value={zoomDraft?.base === Math.round(scale * 100) ? zoomDraft.value : Math.round(scale * 100)}
@@ -1475,7 +1640,30 @@ export default function PdfPane(props: Props) {
           else if (event.key === 'Escape') { setZoomDraft(null); event.currentTarget.blur() }
         }} /><span>%</span>
       <button title="放大" disabled={!session || scale >= maxScale} onClick={() => changeScale(Math.min(maxScale, scale * 1.25))}><ZoomIn size={17} /></button>
-      <button title="整页适配" disabled={!session} onClick={() => void fitPage(pageNumber, rotation, true)}><Scan size={17} /></button>
+      {session && <button title="追踪所选网名" onPointerDown={event => event.preventDefault()}
+        onClick={() => {
+          const selection = window.getSelection()
+          if (selection?.anchorNode && selection.focusNode && scrollRef.current?.contains(selection.anchorNode) &&
+            scrollRef.current.contains(selection.focusNode)) props.onTraceSelection?.(selection.toString())
+          else props.onTraceSelection?.('')
+        }}><Search size={16} /></button>}
+      <details className="drawing-actions"><summary title="批注与截图" aria-label="批注与截图">
+        <ScanLine size={17} aria-hidden="true" /><span>批注与截图</span></summary>
+        <div>
+          <button disabled={!session || captureBusy} onClick={() => screenshot()}>复制带批注截图</button>
+          <button disabled={!session || captureBusy} onClick={() => {
+            if (!scrollRef.current || !paneRef.current) return
+            const { x, y } = domBox(scrollRef.current)
+            const pane = domBox(paneRef.current)
+            setMoreTools(false)
+            clearHoverTimer(); setActiveCard(null)
+            props.onExitInk?.()
+            setCaptureArea({ x, y, left: x - pane.x, top: y - pane.y, width: scrollRef.current.clientWidth, height: scrollRef.current.clientHeight })
+          }}>框选并复制</button>
+          <button disabled={!session?.fingerprint} onClick={() => props.onSidecar?.('save')}>导出批注 JSON</button>
+          <button disabled={!session?.fingerprint} onClick={() => props.onSidecar?.('load')}>导入批注 JSON</button>
+        </div>
+      </details>
       <button title="顺时针旋转 90°" disabled={!session} onClick={() => { activeZoom.current = null; zoomAnchor.current = null; pendingView.current = captureView(); setRotation(value => (value + 90) % 360) }}><RotateCw size={17} /></button>
       <button title="连续阅读" aria-label={`文档 ${slot === 0 ? 'A' : 'B'} 连续阅读`} aria-pressed={readingMode !== 'off'} disabled={!session}
         onClick={() => changeReadingMode(readingMode === 'off' ? props.continuousMode ?? 'continuous-scroll' : 'off')}><BookOpen size={17} /></button>
@@ -1506,12 +1694,15 @@ export default function PdfPane(props: Props) {
         <MessageSquareText size={16} />
         {currentPageAnnotationCount > 0 && <span className="annot-count-badge">{currentPageAnnotationCount > 99 ? '99+' : currentPageAnnotationCount}</span>}
       </button>
-      <label className="tolerance"><input type="checkbox" checked={props.tolerant} onChange={event => props.onTolerant(event.target.checked)} />强制容错</label>
+      <label className="tolerance" title="强制容错"><input type="checkbox" aria-label="强制容错" checked={props.tolerant} onChange={event => props.onTolerant(event.target.checked)} /><span>强制容错</span></label>
+      </div>
     </div>
     {props.samples.length > 0 && <div className="sample-bar"><select aria-label={`文档 ${slot === 0 ? 'A' : 'B'} 样本`} value="" onChange={event => props.onSample(event.target.value)}>
       <option value="">本机验证样本</option>{props.samples.map(name => <option key={name}>{name}</option>)}
     </select></div>}
     {(props.error || renderError) && <div role="alert" className="error">{props.error || renderError}</div>}
+    {captureMessage && <div className="capture-status" role="status">{captureMessage}{captureFallback &&
+      <button onClick={() => downloadBlob(captureFallback, `${session?.name ?? 'drawing'}.png`)}>另存 PNG</button>}</div>}
     <div className={`pdf-scroll ${handTool && tool.mode === 'read' ? 'hand-tool' : ''} ${panning ? 'is-panning' : ''}`} ref={scrollRef}
       onPointerDownCapture={event => {
         suppressClick.current = false
@@ -1570,10 +1761,32 @@ export default function PdfPane(props: Props) {
               offscreen={!visible.includes(page.page)}
               previewPixels={Math.floor(6000000 / Math.max(3, mountedPages.length))}
               precisionPixels={Math.floor(detailPixelBudget / Math.max(1, visible.length))}
-              navigation={navigation?.match.page === page.page ? navigation : null} />
+              navigation={navigation?.match.page === page.page && (readyNavigation === navigation.id || navigation.preservePosition) ? navigation : null} />
           </div>)}
         </div> : paper}
     </div>
+    {captureArea && <div className="capture-selector"
+      style={{ left: captureArea.left, top: captureArea.top, width: captureArea.width, height: captureArea.height }}
+      onPointerDown={event => {
+        if (event.button !== 0 || !event.isPrimary) return
+        event.preventDefault(); event.currentTarget.setPointerCapture(event.pointerId)
+        captureStart.current = { x: event.clientX, y: event.clientY }
+      }}
+      onPointerMove={event => {
+        const from = captureStart.current
+        if (!from) return
+        const x = Math.min(from.x, event.clientX) - captureArea.x, y = Math.min(from.y, event.clientY) - captureArea.y
+        const box = event.currentTarget.firstElementChild
+        box?.setAttribute('style', `left:${x}px;top:${y}px;width:${Math.abs(from.x - event.clientX)}px;height:${Math.abs(from.y - event.clientY)}px`)
+      }}
+      onPointerUp={event => {
+        const from = captureStart.current
+        captureStart.current = null; setCaptureArea(null)
+        if (!from) return
+        screenshot({ x: Math.min(from.x, event.clientX), y: Math.min(from.y, event.clientY),
+          width: Math.abs(from.x - event.clientX), height: Math.abs(from.y - event.clientY) })
+      }}
+      onPointerCancel={() => { captureStart.current = null; setCaptureArea(null) }}><span /><strong>拖动框选图面 · Esc 取消</strong></div>}
     {activeCard && cardAnnotation && effectiveAnnotationMode && <div
       ref={cardRef}
       className={`annot-card ${activeCard.pinned ? 'is-pinned' : 'is-preview'}`}

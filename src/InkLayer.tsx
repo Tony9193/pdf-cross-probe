@@ -1,6 +1,6 @@
 import { useEffect, useRef } from 'react'
 import type { PDFPageProxy } from 'pdfjs-dist'
-import { formatPoint, strokeHitsSegment, strokePath } from './ink'
+import { formatPoint, inkPath, inkWidth, noteFontSize, noteHeight, noteWidth, strokeHitsSegment } from './ink'
 import type { InkAction, InkTool, Point, Stroke } from './ink'
 
 const eraserRadiusCssPx = 12
@@ -21,7 +21,7 @@ export default function InkLayer({ page, rotation, tool, strokes, edit }: {
     path.current?.removeAttribute('d')
   }
 
-  useEffect(() => reset, [tool.mode, page.pageNumber, rotation])
+  useEffect(() => reset, [tool.mode, tool.shape, page.pageNumber, rotation])
 
   function toPdfPoint(rect: DOMRect, x: number, y: number): { point: Point; radiusPdf: number } {
     const scaleX = rect.width > 0 ? rect.width / vp.width : 1
@@ -39,10 +39,11 @@ export default function InkLayer({ page, rotation, tool, strokes, edit }: {
     if (!force && Math.hypot(clientX - s.lastClientX, clientY - s.lastClientY) < minSampleStepCssPx) return
     const prev = s.points.at(-1)
     if (prev && prev[0] === pt[0] && prev[1] === pt[1]) return
-    s.points.push(pt)
+    if (tool.shape === 'rect' || tool.shape === 'arrow') s.points[1] = pt
+    else if (s.points.length < 16000) s.points.push(pt)
     s.lastClientX = clientX
     s.lastClientY = clientY
-    s.d += `L${pt[0]} ${pt[1]}`
+    s.d = tool.shape === 'rect' || tool.shape === 'arrow' ? inkPath(tool.shape, s.points, tool.width) : `${s.d}L${pt[0]} ${pt[1]}`
   }
 
   function eraseSegment(start: Point, end: Point, radiusPdf: number) {
@@ -70,7 +71,12 @@ export default function InkLayer({ page, rotation, tool, strokes, edit }: {
         eraseSegment(point, point, radiusPdf)
         return
       }
-      const d = strokePath([point])
+      if (tool.shape === 'note') {
+        if (tool.text?.trim()) edit({ add: { id: crypto.randomUUID(), page: page.pageNumber, color: tool.color, width: tool.width,
+          shape: 'note', text: tool.text.trim(), path: '', points: [point] } })
+        return
+      }
+      const d = inkPath(tool.shape, [point], tool.width)
       draft.current = { pointer: e.pointerId, points: [point], d, lastClientX: e.clientX, lastClientY: e.clientY }
       path.current?.setAttribute('d', d)
     }}
@@ -103,12 +109,19 @@ export default function InkLayer({ page, rotation, tool, strokes, edit }: {
       }
       if (!draft.current) return
       append(toPdfPoint(rect, e.clientX, e.clientY).point, e.clientX, e.clientY, true)
-      edit({ add: { id: crypto.randomUUID(), page: page.pageNumber, color: tool.color, width: tool.width, path: draft.current.d, points: draft.current.points } })
+      if ((tool.shape !== 'rect' && tool.shape !== 'arrow') || draft.current.points.length === 2) {
+        edit({ add: { id: crypto.randomUUID(), page: page.pageNumber, color: tool.color, width: tool.width, shape: tool.shape,
+          path: draft.current.d, points: draft.current.points } })
+      }
       reset()
     }} onPointerCancel={reset} onLostPointerCapture={reset}>
     <g transform={`matrix(${vp.transform.join(' ')})`} fill="none" strokeLinecap="round" strokeLinejoin="round">
-      {strokes.filter(s => s.page === page.pageNumber).map(s => <path key={s.id} data-stroke={s.id} d={s.path} stroke={s.color} strokeWidth={s.width} />)}
-      <path ref={path} stroke={tool.color} strokeWidth={tool.width} pointerEvents="none" />
+      {strokes.filter(s => s.page === page.pageNumber).map(s => s.shape === 'note' && s.text ?
+        <g key={s.id} data-stroke={s.id} transform={`translate(${s.points[0].join(' ')}) scale(1 -1)`}>
+          <rect width={noteWidth(s.text)} height={noteHeight} rx="2" fill="#fff6c2" stroke={s.color} />
+          <text x="5" y="14" fill="#20170c" fontSize={noteFontSize} fontFamily="sans-serif">{s.text}</text>
+        </g> : <path key={s.id} data-stroke={s.id} d={s.path} stroke={s.color} strokeWidth={inkWidth(s)} opacity={s.shape === 'highlight' ? 0.3 : 1} />)}
+      <path ref={path} stroke={tool.color} strokeWidth={inkWidth(tool)} opacity={tool.shape === 'highlight' ? 0.3 : 1} pointerEvents="none" />
     </g>
   </svg>
 }

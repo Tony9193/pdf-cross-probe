@@ -17,6 +17,24 @@ A 100% **local, offline** dual-pane PDF.js viewer for hardware schematic & PCB r
 
 ![Dual-Pane PDF Cross Probe](./docs/screenshots/cross-probe-main.png)
 
+### 两版图纸视觉叠图对比 & 位号增删清单 · Revision Visual Diff & RefDes Delta
+
+![Revision Visual Diff](./docs/screenshots/revision-diff.png)
+
+### 多风格主题 & Smart PDF / 批注 / 导航 · Multi-Theme Showcase & Review Views
+
+| Windows 11（Fluent 2 · 偏好设置） / Win11 Settings | Material You（动态取色 · Smart PDF 元件卡片 + 红笔批注） |
+| --- | --- |
+| ![Windows 11 Theme](./docs/screenshots/theme-win11-settings.png) | ![Material You Theme](./docs/screenshots/theme-material-you.png) |
+
+| macOS 极简（Sonoma Dark · PADS 聚光灯模式） | Catppuccin Mocha（暗黑 · 网络全图追踪） |
+| --- | --- |
+| ![macOS Sonoma Dark](./docs/screenshots/theme-macos-dark.png) | ![Catppuccin Mocha Dark](./docs/screenshots/theme-catppuccin-dark.png) |
+
+| Nord 极地（Arctic Dark · PDF 书签目录树） | 护眼暖纸（Solarized Light · 柔和低蓝光） |
+| --- | --- |
+| ![Nord Arctic Dark](./docs/screenshots/theme-nord-dark.png) | ![Solarized Warm Paper](./docs/screenshots/theme-solarized-light.png) |
+
 ### 右上角离线工程小工具入口 · Offline Engineering Toolbox Launcher
 
 ![Engineering Toolbox Launcher](./docs/screenshots/toolbox-launcher.png)
@@ -39,9 +57,12 @@ A 100% **local, offline** dual-pane PDF.js viewer for hardware schematic & PCB r
 
 - **双栏 PDF 联动与位号交叉定位**：在 A / B 面板分别打开原理图与 PCB 位号图/丝印图；支持每行输入多个位号或网络名批量追加高亮，也支持直接点击图纸文字自动识别完整词并定位另一份图纸的首个命中（相邻拆字片段自动合并为完整高亮框）。
 - **Smart PDF 元件详细注释与参数卡片（纯静态安全解析）**：兼容 Altium Designer Smart PDF（`ShowCompProps_*` / `app.popUpMenu` 器件属性）、AcroForm 提示文本（`/TU`）及标准 PDF 批注（`/Text`、`/Square`、`/Popup` 等），零脚本执行。点击面板工具栏「查看元件注释」按钮（含本页注释数角标）即可标出所有元件热区：鼠标停稳约 `450ms` 自动预览（划过不闪屏），点击立即固定结构化键值卡片（默认折叠空值行、支持一键展开、复制单行/全部参数或直接加入左侧联动搜索）；左侧搜索栏还提供可选「含元件注释」开关，支持直接搜索隐藏在注释中的内部料号、封装、容值并定位高亮对应元件框。
-- **临时讲解画笔**：点击顶部栏「画笔」可在 A / B 图纸上自由圈画，支持选色、细/中/粗线宽、「橡皮」点击或拖动整笔擦除与「撤销」；按 `Esc` 返回阅读不隐藏笔迹。笔迹按 PDF 页面坐标绘制，随缩放、旋转、翻页及拆合 B 窗口保留，不修改或导出原 PDF。
+- **红笔批注与高清截图（v1.3.0）**：顶部「画笔」支持自由笔、红框、箭头、荧光笔和文字便签；选便签后先输入文字，再点击图面放置。面板的「批注与截图」菜单可保存/导入同一份 PDF 的 JSON 批注，或复制可视图面、框选区域。PNG 按可视尺寸的 2× 重新绘制，较大选区会受内存和像素预算限制；剪贴板不可用时可另存 PNG。批注、截图都不会改动原 PDF。
+- **两版图纸对比（v1.3.0）**：在 A 打开旧版、B 打开新版，选择「版本对比」。默认同页号，可手动配对并微调 B 的平移、比例与旋转；新增为绿或蓝、删除为红、未变为灰，同位置颜色差异为紫。放大后用「重算当前视野」查看细节。位号清单只比较可提取的常见器件位号；移动和改值需看叠图。
+- **图纸导航和网名追踪（v1.3.0）**：工具栏前进/后退或 `Alt + ←/→`、鼠标侧键可返回跳转前的视图。侧栏「目录」「缩略图」可直接切页；「网络」按完整网名汇总页码、标题和命中数，可从选中文字发起。无文字层不做 OCR，网名相同不代表电气连通。
+- **本机工程（v1.3.0，桌面版）**：点击「工程」命名保存 A/B 图纸、一个可选 BOM、批注及查看位置。之后自动记住编辑和视图；重启后在工程列表中选择恢复。只保存本机引用，不复制图纸或 BOM、不保存密码；文件移走用「重新定位」，换版需确认且不会沿用旧批注。未命名的临时窗口不会自动恢复。
 - **独立双屏窗口与多工作区隔离**：点击「双屏窗口」可将 B 面板分离至独立桌面窗口拖到副屏；「新建窗口」或从资源管理器打开外部 PDF 时可创建或选择独立 A/B 工作区，支持一键注册 Windows 右键菜单（无需管理员权限），替换已有图纸前会显示原文件名确认。
-- **三种阅读模式与精细渲染**：支持单页按钮翻页、多页连续滚动（混合页面尺寸虚拟化与跨页选字复制）及滚轮边界翻页；`Ctrl + 滚轮` 围绕鼠标指针精确缩放（`10% ~ 3200%`），支持 `90°` 旋转（`R`）、A/B 面板互换、分隔条拖到底平滑收起，以及 Windows 剩余内存自适应栅格缓存预算。
+- **三种阅读模式与精细渲染**：支持单页按钮翻页、多页连续滚动（混合页面尺寸虚拟化与跨页选字复制）及滚轮边界翻页；`Ctrl + 滚轮` 围绕鼠标指针精确缩放（`10% ~ 3200%`），支持 `90°` 旋转（`R`）、A/B 面板互换、分隔条拖到底平滑收起，以及 Windows 剩余内存自适应栅格缓存预算。A/B 工具栏始终等高且不换行；单栏变窄时只显示基本操作，点击右侧「…」展开其他工具，不挤占图面。
 - **全平台与多架构原生支持**：统一适配 **Windows（x64 / ARM64）**、**macOS（Apple Silicon `arm64` / Intel `x64`）** 与 **Linux（x64 / ARM64）**，内置跨平台菜单快捷键（`⌘` / `Ctrl`）、macOS 访达 `open-file` 与程序坞拖放打开、Windows 右键菜单注册与 Linux XDG `.desktop` 免 root 桌面关联、Windows / macOS 系统主题强调色实时同步（Material You 动态取色）、Linux `/proc/meminfo` 与 Windows 剩余内存自适应栅格缓存预算，以及按系统与架构绑定的 Ed25519 签名更新机制。
 - **多风格主题与明暗双色阶**：设置弹窗支持将「浅色清爽 / 暗黑 CAD / 跟随系统」与 **7 套经典界面风格**自由组合——包括**经典工程**、**Windows 11（Fluent 2）**、**macOS 极简（Sonoma）**、**Material You（动态跟随 Windows / macOS 系统主题色）**、**Catppuccin（Latte / Mocha）**、**Nord 极地**及**护眼暖纸（Solarized）**，带实时缩略预览并同步至双屏 B 窗口与独立小工具窗口。
 - **加密 PDF 支持**：支持标准 RC4、AES-128、AES-256 密码 PDF，密码仅存当前会话内存，不写入配置、URL 或日志。
@@ -56,9 +77,9 @@ A 100% **local, offline** dual-pane PDF.js viewer for hardware schematic & PCB r
 ### 快速运行（多系统便携版）
 
 1. 前往 [Releases](https://github.com/Tony9193/pdf-cross-probe/releases/latest) 按系统与架构选择对应发行包：
-   - **Windows（x64 / ARM64）**：下载 `PDF-Cross-Probe-1.2.4-win-x64.zip`（或 `win-arm64.zip`），**完整解压整个文件夹**后双击 `PDF Cross Probe.exe` 或 `Start.cmd`（请勿只单独复制 EXE）。
-   - **macOS（Apple Silicon / Intel）**：下载 `PDF-Cross-Probe-1.2.4-mac-arm64.dmg` / `.zip`（或 `mac-x64`），将 `PDF Cross Probe.app` 拖入「应用程序」目录运行。
-   - **Linux（x64 / ARM64）**：下载 `PDF-Cross-Probe-1.2.4-linux-x64.tar.gz` / `.zip`（或 `linux-arm64`），解压后运行 `./Start.sh` 或 `./pdf-cross-probe`。
+   - **Windows（x64 / ARM64）**：下载 `PDF-Cross-Probe-1.3.1-win-x64.zip`（或 `win-arm64.zip`），**完整解压整个文件夹**后双击 `PDF Cross Probe.exe` 或 `Start.cmd`（请勿只单独复制 EXE）。
+   - **macOS（Apple Silicon / Intel）**：下载 `PDF-Cross-Probe-1.3.1-mac-arm64.dmg` / `.zip`（或 `mac-x64`），将 `PDF Cross Probe.app` 拖入「应用程序」目录运行。
+   - **Linux（x64 / ARM64）**：下载 `PDF-Cross-Probe-1.3.1-linux-x64.tar.gz` / `.zip`（或 `linux-arm64`），解压后运行 `./Start.sh` 或 `./pdf-cross-probe`。
 2. 无需安装 Python、Node.js、WebView2，也无需联网。本程序未包含商业代码签名证书（Windows Authenticode / Apple Developer ID），如系统或终端安全策略提示，请按规范确认放行，切勿关闭安全软件。
 3. **升级提示**：`v1.1.3` 及以上版本可直接在「设置 → 检查更新」在线升级；`v1.1.2` 及更早版本请先手动下载解压一次。更新包签名（`update-manifest.json` / `update-manifest-<os>-<arch>.json`）用于完整性校验，不等同于操作系统代码签名。
 
@@ -86,9 +107,9 @@ npm run package:linux             # 构建 Linux x64 + ARM64 (ZIP + tar.gz)
 ## Run
 
 Portable builds support **Windows (`x64` / `arm64`)**, **macOS (`arm64` Apple Silicon / `x64` Intel)**, and **Linux (`x64` / `arm64`)**:
-- **Windows**: Extract `release/1.2.4/PDF-Cross-Probe-1.2.4-win-x64.zip` (or `win-arm64.zip`), or copy the complete unpacked directory. Double-click `PDF Cross Probe.exe` or `Start.cmd`. Do not copy the EXE alone.
-- **macOS**: Open `PDF-Cross-Probe-1.2.4-mac-arm64.dmg` (or extract the `.zip`) and move `PDF Cross Probe.app` to `Applications`.
-- **Linux**: Extract `PDF-Cross-Probe-1.2.4-linux-x64.tar.gz` (or `.zip` / `linux-arm64`) and launch `./Start.sh` or `./pdf-cross-probe`.
+- **Windows**: Extract `release/1.3.1/PDF-Cross-Probe-1.3.1-win-x64.zip` (or `win-arm64.zip`), or copy the complete unpacked directory. Double-click `PDF Cross Probe.exe` or `Start.cmd`. Do not copy the EXE alone.
+- **macOS**: Open `PDF-Cross-Probe-1.3.1-mac-arm64.dmg` (or extract the `.zip`) and move `PDF Cross Probe.app` to `Applications`.
+- **Linux**: Extract `PDF-Cross-Probe-1.3.1-linux-x64.tar.gz` (or `.zip` / `linux-arm64`) and launch `./Start.sh` or `./pdf-cross-probe`.
 
 Python, Node.js, WebView2, a local server and an internet connection are not required for viewing. Builds are distributed without commercial OS code-signing certificates (Windows Authenticode / Apple Developer ID) and may require approval under OS or company security policy; do not disable security software. Chinese usage instructions are included in `README.txt`. Versioned output keeps an already-running older release untouched.
 
@@ -104,6 +125,10 @@ Use the URL printed by Vite for browser development. An occupied port causes Vit
 The desktop app serves bundled assets through a restricted `app://viewer` protocol, keeps Node.js disabled in sandboxed viewer windows, and blocks renderer network requests and arbitrary navigation. Launching the application again without file arguments or using New Window opens an independent blank workspace. Opening PDFs externally from Windows Explorer or the command line prompts to create a new independent A/B workspace or place the file into an existing workspace's A or B pane, with confirmation displaying the original filename before replacing an occupied pane. Multiple independent workspaces (such as two windows holding four unrelated PDFs) keep keywords, highlights, zoom and navigation isolated per workspace. Closing a main window closes only its linked B window; the last window exits the app. Documents are not restored after exit.
 
 ## Controls
+
+In v1.3.0, use **Version comparison** with the old PDF in A and the new PDF in B. You can pair pages manually, adjust B, and recompute the visible zoomed area. The revision view also lists added and removed text reference designators. It does not infer component moves, OCR text, or parse electrical connectivity.
+
+Use the ink toolbar to draw boxes, arrows, highlighter marks, and text notes. The pane's **Annotations and screenshots** menu saves or imports PDF-bound JSON and copies a 2× PNG of the visible drawing or a dragged selection (subject to pixel limits; saving PNG is available if clipboard access fails). The sidebar offers PDF bookmarks, thumbnails and exact text net-name results. Use `Alt+Left/Right` or mouse side buttons to restore jump history. On desktop, save a **Local Project** to reopen PDF and BOM references, annotation content, and last view. Files stay in place and passwords are not stored.
 
 The Windows desktop viewer automatically shares an optional raster-cache budget across its windows and panes. Low available physical memory stops neighbor prefetch and trims cached graphics without clearing the current display. Sustained recovery allows more prefetch again. Browsers and unsupported systems use the fixed budget. These limits are not caps on total process memory or GPU memory.
 

@@ -1,4 +1,4 @@
-const { contextBridge, ipcRenderer } = require('electron')
+const { contextBridge, ipcRenderer, webUtils } = require('electron')
 
 contextBridge.exposeInMainWorld('pdfCrossProbeDesktop', {
   isDesktop: true,
@@ -34,6 +34,22 @@ contextBridge.exposeInMainWorld('pdfCrossProbeDesktop', {
   getShellStatus: () => ipcRenderer.invoke('desktop:get-shell-status'),
   setShellIntegration: enabled => ipcRenderer.invoke('desktop:set-shell-integration', Boolean(enabled)),
   openToolWindow: toolId => ipcRenderer.invoke('desktop:open-tool-window', toolId),
+  registerProjectPdf: (file, sha256) => {
+    const filename = webUtils.getPathForFile(file)
+    return filename ? ipcRenderer.invoke('desktop:project-register-pdf', filename, sha256) : null
+  },
+  listProjects: () => ipcRenderer.invoke('desktop:project-list'),
+  saveProject: value => ipcRenderer.invoke('desktop:project-save', value),
+  openProject: (id, relink) => ipcRenderer.invoke('desktop:project-open', id, relink),
+  selectProjectFile: kind => ipcRenderer.invoke('desktop:project-select-file', kind),
+  openProjectBom: token => ipcRenderer.invoke('desktop:project-open-bom', token),
+  readProjectBom: () => ipcRenderer.invoke('desktop:project-read-bom'),
+  ackProjectFlush: (token, result) => ipcRenderer.invoke('desktop:project-flush-ack', token, result),
+  onProjectFlush: callback => {
+    const listener = (_event, token) => callback(token)
+    ipcRenderer.on('desktop:project-flush', listener)
+    return () => ipcRenderer.removeListener('desktop:project-flush', listener)
+  },
   focusSession: sessionId => ipcRenderer.invoke('desktop:focus-session', sessionId),
   getAccentColor: () => ipcRenderer.invoke('desktop:accent-color'),
   onAccentColorChange: callback => {

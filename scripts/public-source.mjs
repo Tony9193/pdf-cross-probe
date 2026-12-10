@@ -16,6 +16,13 @@ const docScreenshots = [
   'docs/screenshots/bom-compare.png',
   'docs/screenshots/bom-check.png',
   'docs/screenshots/buck-resistor-divider.png',
+  'docs/screenshots/revision-diff.png',
+  'docs/screenshots/theme-win11-settings.png',
+  'docs/screenshots/theme-material-you.png',
+  'docs/screenshots/theme-macos-dark.png',
+  'docs/screenshots/theme-catppuccin-dark.png',
+  'docs/screenshots/theme-nord-dark.png',
+  'docs/screenshots/theme-solarized-light.png',
 ]
 
 export function publicSourceFiles(root = projectRoot) {
