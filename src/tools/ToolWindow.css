@@ -131,6 +131,12 @@
   gap: 14px;
 }
 
+.resistor-preview {
+  display: block;
+  width: min(100%, 300px);
+  margin: 12px auto;
+}
+
 .tool-grid-4 {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));

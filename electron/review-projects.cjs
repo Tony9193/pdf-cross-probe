@@ -80,6 +80,13 @@ function createProjectStore(directory) {
       if (!value) throw new Error('找不到此工程')
       return value
     }),
+    remove: id => transact(async () => {
+      const projects = await read()
+      const index = projects.findIndex(item => item.id === id)
+      if (index < 0) throw new Error('找不到此工程')
+      projects.splice(index, 1)
+      await commit(projects)
+    }),
     save: ({ id, revision, name, slots, bom }) => transact(async () => {
       const projects = await read()
       const index = id ? projects.findIndex(item => item.id === id) : -1

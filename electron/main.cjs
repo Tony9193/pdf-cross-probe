@@ -35,6 +35,7 @@ const toolSpecs = new Map([
   ['bom_compare', { title: 'BOM 双文件比对工具', width: 1260, height: 860 }],
   ['bom_check', { title: 'BOM 位号 / 用量体检工具', width: 1180, height: 840 }],
   ['resistor_divider', { title: '分压电阻 & Buck / LDO 反馈配比计算器', width: 1140, height: 840 }],
+  ['resistor_color', { title: '电阻色环计算器', width: 760, height: 640 }],
   ['pcb_trace_via', { title: 'PCB 走线宽度 / 过孔载流与压降速算器', width: 1080, height: 800 }],
   ['smd_rc_calc', { title: '贴片阻容丝印解码 & RC 滤波速算', width: 1060, height: 780 }],
   ['peripheral_thermal', { title: 'I2C 上拉 / LED 限流 / LDO 热阻温升速算', width: 1080, height: 800 }],
@@ -495,6 +496,15 @@ handleProject('register-pdf', (owner, _context, file, sha256) => {
   return addProjectReference(owner, file, 'pdf', sha256)
 }, true)
 handleProject('list', () => projectStore.list())
+handleProject('delete', async (owner, context, id) => {
+  if (typeof id !== 'string' || !/^[0-9a-f-]{36}$/.test(id)) throw new Error('无效的工程编号')
+  if (context.openingProject || [...mainWindows].some(([other, ctx]) => other !== owner &&
+    (ctx.activeProject === id || ctx.openingProject === id))) {
+    throw new Error('工程正在打开或被其他窗口使用，请关闭该窗口中的工程后重试')
+  }
+  await projectStore.remove(id)
+  if (context.activeProject === id) context.activeProject = null
+})
 handleProject('save', async (owner, context, payload) => {
   const value = validateProjectPayload(payload, context.projectReferences)
   if (value.id && (value.id !== context.activeProject || [...mainWindows].some(([other, ctx]) => other !== owner && ctx.activeProject === value.id))) {

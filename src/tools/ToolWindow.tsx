@@ -24,6 +24,7 @@ import './ToolWindow.css'
 const BomCompareTool = lazy<ComponentType<ToolComponentProps>>(() => import('./BomCompareTool.tsx'))
 const BomCheckTool = lazy<ComponentType<ToolComponentProps>>(() => import('./BomCheckTool.tsx'))
 const ResistorDividerTool = lazy<ComponentType<ToolComponentProps>>(() => import('./ResistorDividerTool.tsx'))
+const ResistorColorTool = lazy<ComponentType<ToolComponentProps>>(() => import('./ResistorColorTool.tsx'))
 const PcbTraceViaTool = lazy<ComponentType<ToolComponentProps>>(() => import('./PcbTraceViaTool.tsx'))
 const SmdRcCalcTool = lazy<ComponentType<ToolComponentProps>>(() => import('./SmdRcCalcTool.tsx'))
 const PeripheralThermalTool = lazy<ComponentType<ToolComponentProps>>(() => import('./PeripheralThermalTool.tsx'))
@@ -32,6 +33,7 @@ const TOOL_COMPONENTS: Record<ToolId, LazyExoticComponent<ComponentType<ToolComp
   bom_compare: BomCompareTool,
   bom_check: BomCheckTool,
   resistor_divider: ResistorDividerTool,
+  resistor_color: ResistorColorTool,
   pcb_trace_via: PcbTraceViaTool,
   smd_rc_calc: SmdRcCalcTool,
   peripheral_thermal: PeripheralThermalTool,
@@ -41,6 +43,7 @@ const TOOL_ICONS: Record<ToolId, typeof Wrench> = {
   bom_compare: FileDiff,
   bom_check: ClipboardCheck,
   resistor_divider: Calculator,
+  resistor_color: Calculator,
   pcb_trace_via: Activity,
   smd_rc_calc: Cpu,
   peripheral_thermal: Thermometer,

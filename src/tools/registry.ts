@@ -2,6 +2,7 @@ export const TOOL_IDS = [
   'bom_compare',
   'bom_check',
   'resistor_divider',
+  'resistor_color',
   'pcb_trace_via',
   'smd_rc_calc',
   'peripheral_thermal',
@@ -52,6 +53,15 @@ export const TOOL_DEFINITIONS: readonly ToolDefinition[] = [
     shortTitle: '分压 / Buck 反馈',
     subtitle: '固定 R1 求 R2 / 固定 R2 求 R1、E24/E96 自动寻优、内置常见 Buck 芯片基准库',
     windowSize: { width: 1140, height: 840 },
+  },
+  {
+    id: 'resistor_color',
+    category: 'calc',
+    categoryLabel: '硬件研发速算',
+    title: '电阻色环计算器',
+    shortTitle: '电阻色环',
+    subtitle: '按色环读取 3～6 环电阻的阻值、误差与温度系数',
+    windowSize: { width: 760, height: 640 },
   },
   {
     id: 'pcb_trace_via',

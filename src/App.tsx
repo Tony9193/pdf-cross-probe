@@ -32,6 +32,7 @@ const toolIcons: Record<ToolId, typeof Wrench> = {
   bom_compare: FileDiff,
   bom_check: ClipboardCheck,
   resistor_divider: Calculator,
+  resistor_color: Calculator,
   pcb_trace_via: Activity,
   smd_rc_calc: Cpu,
   peripheral_thermal: Thermometer,
@@ -512,7 +513,7 @@ function App() {
 
   function nameError(error: unknown) { return error instanceof Error ? error.message : String(error) }
 
-  function updateProject(value: Project) {
+  function updateProject(value: Project | null) {
     projectRef.current = value
     setProject(value)
   }
@@ -578,6 +579,22 @@ function App() {
   async function showProjects() {
     setProjectOpen(true)
     await projectOperation(async () => { setProjectList(await window.pdfCrossProbeDesktop?.listProjects?.() ?? []) })
+  }
+
+  async function deleteSavedProject(item: Pick<Project, 'id' | 'name'>) {
+    const remove = window.pdfCrossProbeDesktop?.deleteProject
+    if (!remove || busyProject.current) return
+    if (!window.confirm(`删除工程「${item.name}」？此操作会移除已保存的批注和查看位置，不会删除 PDF 或 BOM 原文件。`)) return
+    await projectOperation(async () => {
+      await projectWrite.current
+      await remove(item.id)
+      if (projectRef.current?.id === item.id) {
+        updateProject(null)
+        savedProjectState.current = ''
+      }
+      if (projectIssue?.id === item.id) setProjectIssue(null)
+      setProjectList(items => items.filter(project => project.id !== item.id))
+    })
   }
 
   async function restoreProject(id: string, issue?: ProjectIssue) {
@@ -1897,8 +1914,12 @@ function App() {
           <button className="search-command" type="submit" disabled={projectBusy || !projectName.trim() || !documents.some(Boolean)}>保存为工程</button>
         </form>
         <div className="project-list">
-          {projectList.map(item => <button className="review-page" disabled={projectBusy}
-            key={item.id} onClick={() => void restoreProject(item.id)}>{item.name}{item.id === project?.id ? '（当前）' : ''}</button>)}
+          {projectList.map(item => <div className="project-row" key={item.id}>
+            <button className="review-page" disabled={projectBusy}
+              onClick={() => void restoreProject(item.id)}>{item.name}{item.id === project?.id ? '（当前）' : ''}</button>
+            <button className="project-delete" type="button" disabled={projectBusy} aria-label={`删除工程：${item.name}`} title="删除工程"
+              onClick={() => void deleteSavedProject(item)}><X size={16} aria-hidden="true" /></button>
+          </div>)}
           {!projectList.length && <small>尚无已保存的工程。</small>}
         </div>
         {projectIssue && <div className="project-issues" role="status">

@@ -92,3 +92,24 @@ test('project storage rejects ungranted references, serializes saves and keeps o
     await assert.rejects(createProjectStore(blocked).save(valid))
   } finally { await rm(directory, { force: true, recursive: true }) }
 })
+
+test('removing a project persists only the remaining metadata and rejects stale saves', async () => {
+  const { createProjectStore } = createRequire(import.meta.url)('../electron/review-projects.cjs')
+  const directory = await mkdtemp(path.join(tmpdir(), 'drawing-project-delete-'))
+  try {
+    const pdf = path.join(directory, 'shared.pdf')
+    await writeFile(pdf, 'synthetic PDF')
+    const store = createProjectStore(directory)
+    const payload = { id: null, revision: 0, name: 'Board', slots: [{ path: pdf, strokes: [], view: null }, null], bom: null }
+    const removed = await store.save(payload)
+    const kept = await store.save(payload)
+    const deleting = store.remove(removed.id)
+    const stale = assert.rejects(store.save({ ...payload, ...removed }), /其他窗口修改/)
+    await deleting
+    await stale
+    const reopened = createProjectStore(directory)
+    assert.deepEqual(await reopened.list(), [{ id: kept.id, name: kept.name }])
+    await assert.rejects(reopened.remove(removed.id), /找不到/)
+    assert.equal(await readFile(pdf, 'utf8'), 'synthetic PDF')
+  } finally { await rm(directory, { force: true, recursive: true }) }
+})

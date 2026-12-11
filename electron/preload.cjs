@@ -39,6 +39,7 @@ contextBridge.exposeInMainWorld('pdfCrossProbeDesktop', {
     return filename ? ipcRenderer.invoke('desktop:project-register-pdf', filename, sha256) : null
   },
   listProjects: () => ipcRenderer.invoke('desktop:project-list'),
+  deleteProject: id => ipcRenderer.invoke('desktop:project-delete', id),
   saveProject: value => ipcRenderer.invoke('desktop:project-save', value),
   openProject: (id, relink) => ipcRenderer.invoke('desktop:project-open', id, relink),
   selectProjectFile: kind => ipcRenderer.invoke('desktop:project-select-file', kind),

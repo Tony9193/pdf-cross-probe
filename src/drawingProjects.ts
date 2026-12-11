@@ -13,6 +13,7 @@ export type ProjectRestore = { project: Project; slots: (ProjectSlot & FileRefer
 export type ProjectBridge = {
   registerProjectPdf?: (file: File, sha256: string) => Promise<string> | null
   listProjects?: () => Promise<Pick<Project, 'id' | 'name'>[]>
+  deleteProject?: (id: string) => Promise<void>
   saveProject?: (payload: ProjectInput) => Promise<Project>
   openProject?: (id: string, relink?: { key: ProjectIssue['key']; token: string }) => Promise<ProjectRestore | { issues: ProjectIssue[] } | { cancelled: true }>
   selectProjectFile?: {

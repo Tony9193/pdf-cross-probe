@@ -411,6 +411,9 @@ input[type=checkbox] { accent-color: var(--accent); }
 .project-dialog h2 { margin: 0; }
 .project-dialog form { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 12px; }
 .project-list { max-height: 240px; }
+.project-row { display: grid; grid-template-columns: minmax(0, 1fr) 32px; align-items: center; gap: 4px; }
+.project-delete { width: 32px; padding: 0; }
+.project-delete:hover:not(:disabled) { color: #a7352d; background: #fff0ef; }
 .project-issues p { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 @media (max-width: 1000px) { .search-sidebar { width: 215px; } .local-badge { display: none; } }
 @media (max-width: 650px) { .app-header { padding: 8px 10px; flex-wrap: wrap; gap: 6px; } .header-actions { gap: 5px; } .icon-command span { display: none; } .search-sidebar { width: 156px; padding: 10px 8px 0; } .sidebar-title { flex-wrap: wrap; gap: 4px; } .pane-header { padding: 5px; gap: 4px; } .pane-header button span { display: none; } .pane-status { padding: 4px; flex-wrap: wrap; } .pdf-scroll { padding: 16px; } .theme-options, .style-options, .guide-choice-grid, .shortcut-grid, .workspace-card-actions { grid-template-columns: 1fr; } }

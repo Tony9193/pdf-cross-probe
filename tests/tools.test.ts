@@ -46,6 +46,22 @@ import {
   decodeSmdResistor,
   encodeSmdResistor,
 } from '../src/tools/hardwareCalcs.ts'
+import { calculateResistorBands } from '../src/tools/resistorColor.ts'
+
+test('resistor bands decode nominal value, tolerance and the optional temperature coefficient', () => {
+  assert.deepEqual(calculateResistorBands(['blue', 'gray', 'red']), { ohms: 6800, tolerance: 20, temperature: null })
+  assert.deepEqual(calculateResistorBands(['yellow', 'violet', 'gold', 'silver']), { ohms: 4.7, tolerance: 10, temperature: null })
+  assert.deepEqual(calculateResistorBands(['red', 'yellow', 'white', 'orange', 'brown']), { ohms: 249000, tolerance: 1, temperature: null })
+  assert.deepEqual(calculateResistorBands(['red', 'yellow', 'white', 'orange', 'brown', 'red']), { ohms: 249000, tolerance: 1, temperature: 50 })
+  assert.deepEqual(calculateResistorBands(['brown', 'black', 'pink', 'gray']), { ohms: 0.01, tolerance: 0.01, temperature: null })
+})
+
+test('resistor bands reject colors that have no meaning in the selected position', () => {
+  assert.throws(() => calculateResistorBands(['black', 'brown', 'gold']), /第 1 环/)
+  assert.throws(() => calculateResistorBands(['brown', 'gold', 'red']), /第 2 环/)
+  assert.throws(() => calculateResistorBands(['brown', 'black', 'red', 'black']), /第 4 环/)
+  assert.throws(() => calculateResistorBands(['brown', 'black', 'black', 'red', 'gold', 'silver']), /第 6 环/)
+})
 
 function buildMinimalXlsx(sheets: { name: string; xml: string }[], sharedStringsXml?: string): Uint8Array {
   const wbSheets = sheets

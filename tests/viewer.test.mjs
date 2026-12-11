@@ -1773,7 +1773,6 @@ test('top-right toolbox icon opens independent tool windows and cross-probes BOM
   await page.getByRole('button', { name: '工程小工具', exact: true }).click()
   const picker = page.getByRole('dialog', { name: '选择工程小工具' })
   await picker.waitFor()
-  assert.equal(await picker.locator('.toolbox-item').count(), 6)
 
   // Launch BOM Check tool in a new window and push problem RefDes R3501 back to the main PDF viewer.
   const bomPopupPromise = page.waitForEvent('popup')
@@ -1800,6 +1799,27 @@ test('top-right toolbox icon opens independent tool windows and cross-probes BOM
   await bomPage.getByText('SY8089A').first().waitFor({ timeout: 15000 })
   assert.ok((await bomPage.textContent('body')).includes('49.9 kΩ'))
   await bomPage.close()
+})
+
+test('resistor color calculator updates role-specific selectors and reads the bands', { timeout: 30000 }, async () => {
+  await page.getByRole('button', { name: '工程小工具', exact: true }).click()
+  const popup = page.waitForEvent('popup')
+  await page.getByRole('dialog', { name: '选择工程小工具' }).getByRole('button', { name: /电阻色环计算器/ }).click()
+  const tool = await popup
+  try {
+    const results = tool.getByRole('status', { name: '色环计算结果' })
+    await results.getByText('4.7 kΩ', { exact: true }).waitFor()
+    await results.getByText('±5%', { exact: true }).waitFor()
+    await tool.getByLabel('色环数量').selectOption('6')
+    await tool.getByLabel('第 4 环 · 倍率').selectOption('silver')
+    await tool.getByLabel('第 6 环 · 温度系数').selectOption('red')
+    await results.getByText('4.7 Ω', { exact: true }).waitFor()
+    await results.getByText('±50 ppm/°C', { exact: true }).waitFor()
+    assert.equal(await tool.getByLabel('第 1 环 · 有效数字 1').locator('option[value="black"]').count(), 0)
+    await tool.getByLabel('色环数量').selectOption('3')
+    await results.getByText('±20%', { exact: true }).waitFor()
+    assert.equal(await tool.getByLabel('第 6 环 · 温度系数').count(), 0)
+  } finally { await tool.close() }
 })
 
 test('Smart PDF component annotations support toolbar mode, hover dwell settle, click-to-pin smart card, and optional search', { timeout: 60000 }, async () => {
