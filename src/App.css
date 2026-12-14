@@ -3,7 +3,7 @@
 input, textarea { user-select: text; }
 .app-header { flex-shrink: 0; min-height: 58px; padding: 10px 16px; border-bottom: 1px solid var(--border); background: var(--surface); box-shadow: var(--shadow-sm); display: flex; align-items: center; justify-content: space-between; gap: 12px; position: relative; z-index: 25; }
 .brand { display: flex; align-items: center; gap: 10px; flex-shrink: 0; }
-.brand-badge { width: 32px; height: 32px; border-radius: 8px; background: var(--accent-soft); color: var(--accent); display: grid; place-items: center; flex-shrink: 0; box-shadow: inset 0 0 0 1px rgba(15, 118, 94, 0.16); }
+.brand-badge { width: 36px; height: 36px; flex-shrink: 0; }
 .brand span { color: var(--muted); font-size: 11px; display: block; margin-top: 2px; }
 .icon-button { width: 32px; min-width: 32px; height: 32px; padding: 0; border-radius: 7px; color: var(--muted); border: 1px solid transparent; }
 .icon-button:hover { color: var(--text); background: var(--hover-bg); }
@@ -14,7 +14,6 @@ input, textarea { user-select: text; }
 .command { border: 1px solid var(--border); background: var(--surface); height: 32px; padding: 0 10px; border-radius: 7px; font-weight: 500; font-size: 12px; box-shadow: var(--shadow-sm); }
 .command:hover:not(:disabled) { background: var(--surface-subtle); border-color: var(--accent); color: var(--accent); }
 .command[aria-pressed=true] { background: var(--accent-soft); border-color: var(--accent); color: var(--accent); }
-.local-badge { font-size: 11px; font-weight: 600; color: var(--accent); background: var(--accent-soft); padding: 4px 8px; border-radius: 999px; white-space: nowrap; }
 .toolbox-menu-anchor { position: relative; display: inline-flex; align-items: center; }
 .icon-button.toolbox-trigger { border: 1px solid var(--border); background: var(--surface); color: var(--text); box-shadow: var(--shadow-sm); }
 .icon-button.toolbox-trigger:hover:not(:disabled) { border-color: var(--accent); color: var(--accent); background: var(--surface-subtle); }
@@ -282,6 +281,9 @@ input[type=checkbox] { accent-color: var(--accent); }
 .style-preview-side { width: 10px; border-radius: 2px; background: var(--preview-surface); border: 1px solid var(--preview-border); }
 .style-preview-main { flex: 1; border-radius: 2px; background: var(--preview-surface); border: 1px solid var(--preview-border); display: flex; align-items: flex-end; justify-content: flex-end; padding: 3px; }
 .style-preview-pill { width: 10px; height: 4px; border-radius: 2px; background: var(--preview-accent); }
+.style-preview[data-preview="material_1"] .style-preview-top { background: #3f51b5; }
+.style-preview[data-preview="material_1"] .style-preview-dot { background: #fff; }
+.style-preview[data-preview="material_1"] .style-preview-pill { width: 6px; height: 6px; border-radius: 50%; background: #ffab40; }
 .style-card-meta { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
 .style-card-title { display: flex; align-items: center; gap: 5px; min-width: 0; }
 .style-card-title strong { font-size: 12.5px; font-weight: 600; color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -415,5 +417,5 @@ input[type=checkbox] { accent-color: var(--accent); }
 .project-delete { width: 32px; padding: 0; }
 .project-delete:hover:not(:disabled) { color: #a7352d; background: #fff0ef; }
 .project-issues p { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-@media (max-width: 1000px) { .search-sidebar { width: 215px; } .local-badge { display: none; } }
+@media (max-width: 1000px) { .search-sidebar { width: 215px; } }
 @media (max-width: 650px) { .app-header { padding: 8px 10px; flex-wrap: wrap; gap: 6px; } .header-actions { gap: 5px; } .icon-command span { display: none; } .search-sidebar { width: 156px; padding: 10px 8px 0; } .sidebar-title { flex-wrap: wrap; gap: 4px; } .pane-header { padding: 5px; gap: 4px; } .pane-header button span { display: none; } .pane-status { padding: 4px; flex-wrap: wrap; } .pdf-scroll { padding: 16px; } .theme-options, .style-options, .guide-choice-grid, .shortcut-grid, .workspace-card-actions { grid-template-columns: 1fr; } }

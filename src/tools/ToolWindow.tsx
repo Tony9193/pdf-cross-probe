@@ -1,4 +1,4 @@
-import { Suspense, lazy, useCallback, useEffect, useRef, useState } from 'react'
+import { Suspense, lazy, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { ComponentType, LazyExoticComponent } from 'react'
 import {
   Activity,
@@ -17,7 +17,7 @@ import {
 } from 'lucide-react'
 import { TOOL_DEFINITIONS, getToolDefinition, isToolId } from './registry.ts'
 import type { ToolComponentProps, ToolId } from './registry.ts'
-import { applyDocumentTheme, normalizeHexColor, normalizeThemeMode, normalizeThemeStyle } from '../themes.ts'
+import { DEFAULT_THEME_STYLE, applyDocumentTheme, normalizeHexColor, normalizeThemeMode, normalizeThemeStyle } from '../themes.ts'
 import type { ThemeMode, ThemeStyle } from '../themes.ts'
 import './ToolWindow.css'
 
@@ -54,14 +54,14 @@ const settingsStorageKey = 'pdf-cross-probe:settings:v1'
 function readStoredAppearance(): { theme: ThemeMode; themeStyle: ThemeStyle } {
   try {
     const raw = localStorage.getItem(settingsStorageKey)
-    if (!raw) return { theme: 'light', themeStyle: 'classic' }
+    if (!raw) return { theme: 'light', themeStyle: DEFAULT_THEME_STYLE }
     const parsed = JSON.parse(raw) as { theme?: unknown; themeStyle?: unknown }
     return {
       theme: normalizeThemeMode(parsed.theme),
       themeStyle: normalizeThemeStyle(parsed.themeStyle),
     }
   } catch {
-    return { theme: 'light', themeStyle: 'classic' }
+    return { theme: 'light', themeStyle: DEFAULT_THEME_STYLE }
   }
 }
 
@@ -98,7 +98,7 @@ export default function ToolWindow({ initialTool }: ToolWindowProps) {
   const ActiveIcon = TOOL_ICONS[activeTool]
   const resolvedTheme = themeMode === 'system' ? (systemDark ? 'dark' : 'light') : themeMode
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     applyDocumentTheme(resolvedTheme, themeStyle, systemAccent)
   }, [resolvedTheme, themeStyle, systemAccent])
 
@@ -361,7 +361,6 @@ export default function ToolWindow({ initialTool }: ToolWindowProps) {
             <ThemeIcon size={14} />
             <span>{themeLabel}</span>
           </button>
-          <span className="local-badge">仅本机离线</span>
         </div>
       </header>
       <div className="tool-window-body">

@@ -1,5 +1,5 @@
 {
-  "version": "1.3.2",
+  "version": "1.3.4",
   "files": [
     {
       "file": ".github/workflows/multi-platform-build.yml",
@@ -19,7 +19,7 @@
     },
     {
       "file": "README.md",
-      "sha256": "6deba938e4de45357c499033d098de8dce5b045b057661edb2bc312e15a1176e"
+      "sha256": "df47cb648545272f7b60fae5e38966c4679a91acc06df45d1bb31deed4102243"
     },
     {
       "file": "docs/screenshots/bom-check.png",
@@ -79,7 +79,7 @@
     },
     {
       "file": "electron/main.cjs",
-      "sha256": "eb51800515d44e873e3ff458742a542ffb341cb6d51c3ddea8db84c512150b26"
+      "sha256": "06e24d86c252f5b5afe24e44315312de9aef15c362036e2fe2d846e7b21c1337"
     },
     {
       "file": "electron/memory-budget.cjs",
@@ -107,19 +107,19 @@
     },
     {
       "file": "index.html",
-      "sha256": "4cddc537a369b45e40539e45729cd75146ff230c8e72384245a86cc63d549c72"
+      "sha256": "fa9a38dec48608aa3f10bcd2ff1f8f0f709fbf0c114795ee7f9cdff53eed6c8a"
     },
     {
       "file": "package-lock.json",
-      "sha256": "5c0b61ae07a5aa634c850ca08105edd3e5db01efad7bd500927ed788ee62f197"
+      "sha256": "5a810b1e6da5f6fa5eb498b4383c3bef138276d217f696b112f3d162bd2c5c2e"
     },
     {
       "file": "package.json",
-      "sha256": "f341f72670a4e2a789d0058fd0c606125dfc46d5197765e937904625a1ac2b01"
+      "sha256": "7b266ed54ffdd6febd13b451a44f2476c5e66082948337d283ddd782abc2cb79"
     },
     {
       "file": "portable/README.txt",
-      "sha256": "cc1c543f128e0f992047a6e71e39e3dfd0de3411aef1bc154efc233a1b31154e"
+      "sha256": "08e8303021a6de878d2f5035cfca82714bacabc1a4d9a72ebc680224bac30704"
     },
     {
       "file": "portable/Start.cmd",
@@ -128,6 +128,10 @@
     {
       "file": "portable/Start.sh",
       "sha256": "f1d9f5f8f2d708a20072d6c52de893da9a3bca734c23f73daf53f4dac7673f5a"
+    },
+    {
+      "file": "public/app-icon.png",
+      "sha256": "15056217b9f03634c35d8054490ce8ef85f0ed601e3f7a1dcba89625fb357014"
     },
     {
       "file": "public/favicon.svg",
@@ -171,7 +175,7 @@
     },
     {
       "file": "scripts/public-source.mjs",
-      "sha256": "597a35f542025d544789196098327822c3691408632ce28c8a713bf9c9a5c675"
+      "sha256": "9c324b6d01d060846e39cf732800bea7e82ad74eb860a6eea5b33c4e094026d2"
     },
     {
       "file": "scripts/sign-release.mjs",
@@ -179,11 +183,11 @@
     },
     {
       "file": "src/App.css",
-      "sha256": "9894f6fe25a4848b99945864cca8aaac51d6387418ed07477224b7ff69591daf"
+      "sha256": "232313d3647a0cf027f96c4c3a28846a2938f7d525d27353f0ca30ed9b18977b"
     },
     {
       "file": "src/App.tsx",
-      "sha256": "9802049134871ca0fd5fc79310bae4fbf05f1bce3438e5334575c367f9e40ef3"
+      "sha256": "5f293f39c47c9284893302c8dd75bb8de3304ce61f5eb52de7bcc13c1b88bc00"
     },
     {
       "file": "src/InkLayer.tsx",
@@ -191,7 +195,7 @@
     },
     {
       "file": "src/PdfPane.tsx",
-      "sha256": "1b6ce1ac55d543c21af3042a6669cdd26e6cd4fc6dfdffa19aa5194ccd65671a"
+      "sha256": "5cd5d77c74358b67b21b587b0d9e16a260cf1b96ee4f120f61acf5cfc3de761b"
     },
     {
       "file": "src/ReleaseNotes.tsx",
@@ -223,7 +227,7 @@
     },
     {
       "file": "src/index.css",
-      "sha256": "5b0d01bf37712cb582dd17903cc5ad6b3c6429974b89907e4af3203674b5f124"
+      "sha256": "eda66ee1a59093469e6c7d941c75e2aa6559f3539345e106da0321ef669ad8c3"
     },
     {
       "file": "src/ink.ts",
@@ -263,7 +267,7 @@
     },
     {
       "file": "src/themes.ts",
-      "sha256": "925ef296f5494f8de253453ac34d55a9c9cc13a83935354198fd29028f1f8c0a"
+      "sha256": "a37d2bddf70d9be096358ed026e9ad9ce1daff1b3bbad6e3ee06cb8ad12b3658"
     },
     {
       "file": "src/tools/BomCheckTool.tsx",
@@ -299,7 +303,7 @@
     },
     {
       "file": "src/tools/ToolWindow.tsx",
-      "sha256": "7cd9c9d94a7563554f9821d7610a0e6721eefbde4b117cf975d5e2549d8d0816"
+      "sha256": "45dbc9fc7a1b827e25e84bda267739dae0ffcca7eb92da8483376113f073ca6b"
     },
     {
       "file": "src/tools/bomCheck.ts",
@@ -355,7 +359,7 @@
     },
     {
       "file": "tests/public-source.test.mjs",
-      "sha256": "bb3ac14f55dd500c54dc706e524b677748bcd575df22b6ac5fe250dbd526fa25"
+      "sha256": "c9d6f2126bc3ea8742977a7c5e844f9fc96b91f9e5882d0873e8920085d935e3"
     },
     {
       "file": "tests/reading.test.ts",
@@ -391,7 +395,7 @@
     },
     {
       "file": "tests/viewer.test.mjs",
-      "sha256": "87cb4498bfdb1d965dfdf1d552c80f6910757d23d86c24f1ff4315d4c503ebaa"
+      "sha256": "c59030232f702aecc1048017f9ff398473cc67175cfa65f80565d091fb52e9c2"
     },
     {
       "file": "tests/windows-update-fixture.mjs",

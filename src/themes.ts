@@ -1,6 +1,7 @@
 export type ThemeMode = 'light' | 'dark' | 'system'
 export type ResolvedThemeMode = 'light' | 'dark'
-export type ThemeStyle = 'classic' | 'win11' | 'macos' | 'material_you' | 'catppuccin' | 'nord' | 'solarized'
+export type ThemeStyle = 'material_1' | 'classic' | 'win11' | 'macos' | 'material_you' | 'catppuccin' | 'nord' | 'solarized'
+export const DEFAULT_THEME_STYLE: ThemeStyle = 'material_1'
 
 export type ThemeStyleDefinition = {
   id: ThemeStyle
@@ -15,9 +16,19 @@ export type ThemeStyleDefinition = {
 
 export const THEME_STYLES: readonly ThemeStyleDefinition[] = [
   {
+    id: 'material_1',
+    name: 'Material 1',
+    badge: '默认',
+    description: '初代纸墨、浮层与水波纹',
+    swatches: {
+      light: { bg: '#eeeeee', surface: '#ffffff', accent: '#3f51b5', border: '#d1d5db' },
+      dark: { bg: '#212121', surface: '#303030', accent: '#b3bfff', border: '#53545b' },
+    },
+  },
+  {
     id: 'classic',
     name: '经典工程',
-    badge: '默认',
+    badge: 'CAD',
     description: '青绿 CAD 工程配色，清晰锐利',
     swatches: {
       light: { bg: '#f3f6f5', surface: '#ffffff', accent: '#0f765e', border: '#d5dfdb' },
@@ -93,7 +104,7 @@ export function normalizeThemeMode(value: unknown): ThemeMode {
 }
 
 export function normalizeThemeStyle(value: unknown): ThemeStyle {
-  return typeof value === 'string' && themeStyleSet.has(value) ? (value as ThemeStyle) : 'classic'
+  return typeof value === 'string' && themeStyleSet.has(value) ? (value as ThemeStyle) : DEFAULT_THEME_STYLE
 }
 
 export function normalizeHexColor(value: unknown): string | null {

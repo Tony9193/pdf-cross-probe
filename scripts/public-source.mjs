@@ -42,7 +42,7 @@ export function publicSourceFiles(root = projectRoot) {
       walk(directory)
     }
   }
-  for (const name of ['public/favicon.svg', 'public/icons.svg', ...docScreenshots]) {
+  for (const name of ['public/app-icon.png', 'public/favicon.svg', 'public/icons.svg', ...docScreenshots]) {
     if (existsSync(path.join(root, name))) files.push(name)
   }
   for (const name of files) assert.ok(lstatSync(path.join(root, name)).isFile(), `Not a regular source file: ${name}`)
@@ -68,7 +68,7 @@ export function auditText(text, privateTerms = []) {
 export function auditPublicSource(root = projectRoot, files = publicSourceFiles(root), privateTerms = []) {
   const findings = []
   for (const name of files) {
-    if (name.startsWith('docs/screenshots/') && name.endsWith('.png')) continue
+    if (name === 'public/app-icon.png' || (name.startsWith('docs/screenshots/') && name.endsWith('.png'))) continue
     const text = readFileSync(path.join(root, name), 'utf8')
     for (const category of auditText(`${name}\n${text}`, privateTerms)) {
       findings.push({ file: name, category })

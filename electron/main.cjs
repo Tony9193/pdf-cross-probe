@@ -17,6 +17,7 @@ protocol.registerSchemesAsPrivileged([{ scheme: 'app', privileges: {
 } }])
 
 const origin = 'app://viewer'
+const windowIcon = path.join(app.getAppPath(), 'dist', 'app-icon.png')
 const progId = 'PDFCrossProbe.Document'
 const contentTypes = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.mjs': 'text/javascript',
   '.css': 'text/css', '.svg': 'image/svg+xml', '.png': 'image/png', '.wasm': 'application/wasm',
@@ -325,6 +326,7 @@ async function updateShellIntegration(enabled) {
     const appsDir = path.dirname(desktopFile)
     if (enabled) {
       const execPrefix = linuxDesktopExecPrefix()
+      const iconPath = app.isPackaged ? path.join(path.dirname(process.execPath), 'app-icon.png') : windowIcon
       const entry = [
         '[Desktop Entry]',
         'Type=Application',
@@ -334,6 +336,7 @@ async function updateShellIntegration(enabled) {
         'Comment=Offline linked PDF viewer for hardware schematic and PCB review',
         'Comment[zh_CN]=离线双栏原理图与 PCB 位号联动查看器',
         `Exec=${execPrefix} %f`,
+        `Icon=${iconPath.replaceAll('\\', '\\\\').replaceAll('\n', '\\n').replaceAll('\r', '\\r')}`,
         'Terminal=false',
         'Categories=Development;Engineering;Viewer;',
         'MimeType=application/pdf;',
@@ -855,7 +858,7 @@ function createToolWindow(toolId, targetSession = '', projectBom = null) {
     minWidth: 720,
     minHeight: 520,
     title: `PDF Cross Probe · ${spec.title}`,
-    backgroundColor: '#f3f6f5',
+    icon: windowIcon, backgroundColor: '#eeeeee',
     show: false,
     webPreferences: { preload, nodeIntegration: false, contextIsolation: true, sandbox: true, webSecurity: true },
   })
@@ -947,7 +950,7 @@ function createMainWindow(options = {}) {
   if (closing || updater?.getStatus().phase === 'installing') throw new Error('Application update is in progress')
   const sessionId = randomUUID(), preload = path.join(__dirname, 'preload.cjs')
   const window = new BrowserWindow({ width: 1440, height: 960, minWidth: 800, minHeight: 600,
-    title: 'PDF Cross Probe', backgroundColor: '#f4f6f5', show: false,
+    title: 'PDF Cross Probe', icon: windowIcon, backgroundColor: '#eeeeee', show: false,
     webPreferences: { preload, nodeIntegration: false, contextIsolation: true, sandbox: true, webSecurity: true } })
   const context = {
     sessionId,
@@ -974,7 +977,7 @@ function createMainWindow(options = {}) {
       if (!child.isDestroyed()) { child.focus(); return { action: 'deny' } }
     }
     return { action: 'allow', overrideBrowserWindowOptions: { width: 1100, height: 850, minWidth: 640, minHeight: 480,
-      title: 'PDF Cross Probe - B', backgroundColor: '#f4f6f5',
+      title: 'PDF Cross Probe - B', icon: windowIcon, backgroundColor: '#eeeeee',
       webPreferences: { preload, nodeIntegration: false, contextIsolation: true, sandbox: true, webSecurity: true } } }
   })
   window.webContents.on('did-create-window', child => {

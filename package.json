@@ -1,7 +1,7 @@
 {
   "name": "bom-compare",
   "private": true,
-  "version": "1.3.2",
+  "version": "1.3.4",
   "description": "Offline linked PDF viewer for hardware schematic and reference-designator review",
   "type": "module",
   "main": "electron/main.cjs",
@@ -31,10 +31,11 @@
   "build": {
     "appId": "local.pdf.crossprobe",
     "productName": "PDF Cross Probe",
+    "icon": "public/app-icon.png",
     "publish": null,
     "artifactName": "PDF-Cross-Probe-${version}-${os}-${arch}.${ext}",
     "directories": {
-      "output": "release/1.3.2"
+      "output": "release/1.3.4"
     },
     "files": [
       "dist/**/*",
@@ -57,7 +58,7 @@
       "target": [
         "zip"
       ],
-      "signAndEditExecutable": false,
+      "signExecutable": false,
       "extraFiles": [
         {
           "from": "portable",
@@ -117,6 +118,10 @@
         "tar.gz"
       ],
       "extraFiles": [
+        {
+          "from": "public/app-icon.png",
+          "to": "app-icon.png"
+        },
         {
           "from": "portable",
           "to": ".",

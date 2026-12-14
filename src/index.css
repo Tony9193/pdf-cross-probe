@@ -52,6 +52,134 @@
   --shadow-lg: 0 20px 50px rgba(0, 0, 0, 0.65);
 }
 
+/* Material Design 1 · paper, ink and elevation */
+:root[data-style="material_1"] {
+  font-family: Roboto, 'Segoe UI', 'Microsoft YaHei UI', sans-serif;
+  letter-spacing: normal;
+  --bg: #eeeeee;
+  --surface: #ffffff;
+  --surface-subtle: #fafafa;
+  --surface-elevated: #eceff5;
+  --canvas-bg: #e1e4ea;
+  --grid-line: rgb(40 53 98 / 5%);
+  --text: #212121;
+  --muted: #60636d;
+  --accent: #3f51b5;
+  --accent-hover: #303f9f;
+  --accent-soft: #e8eaf6;
+  --accent-fg: white;
+  --focus-ring: #3949ab;
+  --border: #d1d5db;
+  --border-subtle: #e5e7ed;
+  --hover-bg: #ebedf5;
+  --divider-bg: #cfd3df;
+  --divider-handle: #717890;
+  --shadow-sm: 0 2px 2px rgb(0 0 0 / 14%), 0 1px 5px rgb(0 0 0 / 12%);
+  --shadow-md: 0 3px 6px rgb(0 0 0 / 17%), 0 2px 4px rgb(0 0 0 / 15%);
+  --shadow-lg: 0 14px 28px rgb(0 0 0 / 23%), 0 10px 10px rgb(0 0 0 / 18%);
+  --md-bar: #3f51b5;
+  --md-secondary: #ffab40;
+}
+:root[data-style="material_1"][data-theme="dark"] {
+  --bg: #212121;
+  --surface: #303030;
+  --surface-subtle: #292a2e;
+  --surface-elevated: #404147;
+  --canvas-bg: #191a1f;
+  --grid-line: rgb(197 202 233 / 6%);
+  --text: #fafafa;
+  --muted: #c1c3cc;
+  --accent: #b3bfff;
+  --accent-hover: #c5cae9;
+  --accent-soft: #394265;
+  --accent-fg: #16204c;
+  --focus-ring: #ffb74d;
+  --border: #53545b;
+  --border-subtle: #424349;
+  --hover-bg: #434553;
+  --divider-bg: #252630;
+  --divider-handle: #878ba1;
+  --shadow-sm: 0 2px 4px rgb(0 0 0 / 42%);
+  --shadow-md: 0 4px 9px rgb(0 0 0 / 52%);
+  --shadow-lg: 0 12px 32px rgb(0 0 0 / 65%);
+  --md-bar: #283593;
+}
+:root[data-style="material_1"] {
+  & :is(.app-header, .tool-window-header) {
+    background: var(--md-bar);
+    color: white;
+    border-bottom-color: rgb(0 0 0 / 14%);
+    box-shadow: var(--shadow-md);
+    --focus-ring: #ffcc80;
+  }
+  & :is(.brand, .tool-window-titles) span { color: #e8eaf6; }
+  & :is(.brand, .tool-window-titles) h1 { font-weight: 500; letter-spacing: .01em; }
+  & :is(.tool-window-badge, .header-actions > .segmented) {
+    background: rgb(0 0 0 / 16%);
+    color: white;
+    border-color: transparent;
+    border-radius: 3px;
+  }
+  & :is(.header-actions > .command, .sidebar-toggle, .header-actions > .segmented button, .tool-window-actions .tool-btn[aria-haspopup], .tool-window-actions > .tool-btn) {
+    background: transparent;
+    border-color: transparent;
+    border-radius: 2px;
+    box-shadow: none;
+    color: white;
+    &:hover:not(:disabled), &[aria-expanded="true"] { color: white; background: rgb(255 255 255 / 16%); }
+    &[aria-pressed="true"]:not(.sidebar-toggle) { color: white; background: rgb(255 255 255 / 19%); box-shadow: inset 0 -2px var(--md-secondary); }
+  }
+  & .header-actions > .command:disabled { opacity: .58; }
+  & .header-actions .ink-toolbar { color: var(--text); background: var(--surface); border-radius: 3px; }
+  & .icon-button.toolbox-trigger {
+    color: #342006;
+    background: var(--md-secondary);
+    border-color: transparent;
+    border-radius: 50%;
+    box-shadow: var(--shadow-md);
+    &:hover:not(:disabled), &[aria-pressed="true"] { background: #ffcc80; color: #342006; }
+  }
+  & :is(.toolbox-popover, .settings-modal, .annot-card, .pane-more-panel, .tool-panel, .term-result) {
+    border-radius: 3px;
+    border-color: transparent;
+  }
+  & :is(.tool-panel, .term-result, .pane-header button, .search-command, .tool-btn-primary) { box-shadow: var(--shadow-sm); }
+  & :is(.pane-header button, .pane-toolbar button, .review-tabs button, .search-command, .tool-btn, .style-card, .theme-card, .setting-row, .setting-toggle) {
+    border-radius: 2px;
+  }
+  & .pane-header button { background: var(--surface); color: var(--accent); border-color: transparent; }
+  & .pane-header button:hover:not(:disabled) { background: var(--accent-soft); }
+  & :is(.search-command, .tool-btn-primary):hover:not(:disabled) { box-shadow: var(--shadow-md); }
+  & .review-tabs button[aria-pressed="true"] { background: transparent; box-shadow: inset 0 -3px var(--md-secondary); }
+  & .doc-tag { border-radius: 50%; background: var(--md-bar); color: white; }
+  & .doc-tag-1 { background: var(--md-secondary); color: #342006; }
+  & .search-sidebar textarea {
+    border-radius: 2px 2px 0 0;
+    border: none;
+    border-bottom: 2px solid var(--border);
+    background: var(--surface-subtle);
+    &:focus { border-bottom-color: var(--accent); }
+  }
+  & .modal-backdrop { backdrop-filter: none; background: rgb(0 0 0 / 45%); }
+  & :is(.command, .search-command, .pane-header button, .tool-btn, .toolbox-trigger, .review-tabs button) {
+    position: relative;
+    &::after {
+      content: '';
+      position: absolute;
+      inset: 0;
+      border-radius: inherit;
+      pointer-events: none;
+      background: radial-gradient(circle, currentColor 68%, transparent 71%) center / 150% 500% no-repeat;
+      opacity: 0;
+      transition: background-size 300ms cubic-bezier(.4, 0, .2, 1), opacity 320ms;
+    }
+    &:active:not(:disabled)::after { background-size: 5% 5%; opacity: .28; transition: none; }
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  :root[data-style="material_1"] button::after { transition: none !important; }
+}
+
 /* Windows 11 · Fluent Design 2 */
 :root[data-style="win11"] {
   font-family: 'Segoe UI Variable Text', 'Segoe UI Variable Display', 'Segoe UI', 'Microsoft YaHei UI', sans-serif;

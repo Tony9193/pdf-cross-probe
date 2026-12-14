@@ -45,11 +45,17 @@ const hoverMoveResetPx = 3
 const maxScale = 32
 const detailPixelBudget = 6000000
 const maxCachedTextDivs = 30000
-const noMatches: ColoredMatch[] = []
+type OperationBounds = {
+  length: number
+  isEmpty(index: number): boolean
+  minX(index: number): number; maxX(index: number): number
+  minY(index: number): number; maxY(index: number): number
+}
 type PreparedPage = {
   key: string; index: PageIndex; divs: HTMLElement[]; buffer: HTMLCanvasElement
   layer: HTMLDivElement; width: number; height: number; page: PDFPageProxy; error: string; textReady: boolean
   raster: { precision?: DetailRegion & { buffer: HTMLCanvasElement } }
+  bounds?: OperationBounds
 }
 
 function projectPdfRect(
@@ -80,7 +86,8 @@ function cancelIdle(task: { type: 'idle' | 'timeout'; handle: number } | null) {
 }
 
 function preparePage(session: DocumentSession, pageNumber: number, rotation: number, slot: number, priority: () => number,
-  onPreview?: (preview: PreparedPage) => void, maxItems?: number, previewPixels = 2000000) {
+  onPreview?: (preview: PreparedPage) => void, maxItems?: number, previewPixels = 2000000,
+  deferText?: () => boolean) {
   let cancelled = false, finished = false
   const abort = new AbortController()
   let renderTask: RenderTask | undefined
@@ -95,25 +102,38 @@ function preparePage(session: DocumentSession, pageNumber: number, rotation: num
     const viewport = page.getViewport({ scale: 1, rotation: effectiveRotation })
     const ratio = Math.min(1, 8192 / viewport.width, 8192 / viewport.height, Math.sqrt(previewPixels / (viewport.width * viewport.height)))
     const release = await acquireRenderSlot(slot, priority, abort.signal)
+    const recordOperations = !!onPreview && !deferText && !page.recordedBBoxes
+    let bounds: OperationBounds | undefined
     try {
       abort.signal.throwIfAborted()
       buffer = document.createElement('canvas')
       buffer.width = Math.max(1, Math.floor(viewport.width * ratio))
       buffer.height = Math.max(1, Math.floor(viewport.height * ratio))
-      renderTask = page.render({ canvas: buffer, viewport,
+      renderTask = page.render({ canvas: buffer, viewport, recordOperations,
         transform: [buffer.width / viewport.width, 0, 0, buffer.height / viewport.height, 0, 0], background: '#ffffff' })
-      await renderTask.promise
+      try {
+        await renderTask.promise
+        if (recordOperations) bounds = page.recordedBBoxes
+      } finally {
+        // Keep bounds with this rotation's cached page, never on the document-wide proxy.
+        if (recordOperations) page.recordedBBoxes = null
+      }
     } finally { renderTask = undefined; release() }
     abort.signal.throwIfAborted()
     const emptyLayer = document.createElement('div')
     emptyLayer.className = 'textLayer'
-    const base: PreparedPage = { key: pageKey, index: { text: '', segments: [] }, divs: [], buffer,
+    const base: PreparedPage = { key: pageKey, index: { text: '', segments: [] }, divs: [], buffer, bounds,
       layer: emptyLayer, width: viewport.width, height: viewport.height, page, error: '', textReady: false, raster: {} }
     if (onPreview) {
       published = true
       onPreview(base)
       await new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())))
       abort.signal.throwIfAborted()
+      const textDeadline = performance.now() + 500
+      while (deferText?.() && performance.now() < textDeadline) {
+        await new Promise<void>(resolve => requestAnimationFrame(() => resolve()))
+        abort.signal.throwIfAborted()
+      }
     }
     const unavailable = async () => {
       const annotations = await getPageAnnotations(page, session.pdf).catch(() => [])
@@ -181,6 +201,8 @@ type Props = {
   embeddedPage?: number; sharedScroll?: RefObject<HTMLDivElement | null>; sharedScale?: number; sharedRotation?: number
   sharedAnnotationController?: SharedAnnotationController
   parentViewRevision?: number
+  flowMotion?: RefObject<{ until: number; direction: number; fast: boolean }>
+  neighborSide?: number
   offscreen?: boolean
   sharedCache?: RefObject<Map<string, PreparedPage>>; protectedKeys?: Set<string>; previewPixels?: number; precisionPixels?: number
   cachePixels?: number
@@ -212,6 +234,8 @@ export default function PdfPane(props: Props) {
   const [metadata, setPageMetadata] = useState<{ id: string; estimate?: PDFPageProxy; pages: (PDFPageProxy | undefined)[] }>({ id: '', pages: [] })
   const pageMetadata = metadata.id === session?.id ? metadata.pages : undefined
   const [visible, setVisible] = useState<number[]>([1])
+  const flowMotion = useRef({ until: 0, direction: 1, fast: false })
+  const [fastDirection, setFastDirection] = useState(0)
   const selectedPages = useRef(new Set<number>())
   const [selectionPages, setSelectionPages] = useState<number[]>([])
   const pendingView = useRef<ViewSnapshot | null>(null)
@@ -261,7 +285,6 @@ export default function PdfPane(props: Props) {
   const localScrollRef = useRef<HTMLDivElement>(null)
   const scrollRef = props.sharedScroll ?? localScrollRef
   const paperRef = useRef<HTMLDivElement>(null)
-  const canvasRef = useRef<HTMLCanvasElement>(null)
   const contentRef = useRef<HTMLDivElement>(null)
   const detailRef = useRef<HTMLCanvasElement>(null)
   const layerRef = useRef<HTMLDivElement>(null)
@@ -385,8 +408,10 @@ export default function PdfPane(props: Props) {
   layoutRef.current = layout
   const cacheLimit = props.cachePixels === undefined ? detailPixelBudget : Math.floor(props.cachePixels / 2)
   const pageLimit = props.cachePixels === undefined ? 3 : Math.min(7, Math.max(1, Math.floor(cacheLimit / 2000000)))
-  const mountedPages = [...new Set([...visible, ...selectionPages, ...(pageLimit < 2 ? [] : [
-    Math.max(1, visible[0] - 1), Math.min(session?.pdf.numPages ?? 1, visible.at(-1)! + 1)])])].sort((first, second) => first - second)
+  const first = visible[0], last = visible.at(-1)!, count = session?.pdf.numPages ?? 1
+  const neighbors = fastDirection > 0 && last < count - 1 ? [last + 1, last + 2] :
+    fastDirection < 0 && first > 2 ? [first - 1, first - 2] : [Math.max(1, first - 1), Math.min(count, last + 1)]
+  const mountedPages = [...new Set([...visible, ...selectionPages, ...(pageLimit < 2 ? [] : neighbors)])].sort((a, b) => a - b)
   const protectedKeys = new Set(mountedPages.map(number => `${session?.id}:${number}:${rotation}`))
   const cachePolicy = useRef({ cacheLimit, pageLimit, protectedKeys: props.protectedKeys ?? protectedKeys })
   cachePolicy.current = { cacheLimit, pageLimit, protectedKeys: props.protectedKeys ??
@@ -437,7 +462,8 @@ export default function PdfPane(props: Props) {
   })
 
   function releaseUnpublishedCommitted(old: PreparedPage | null, keepKey?: string) {
-    if (!old || old.key === keepKey || pageCache.current.get(old.key) === old) return
+    // The preview and its text-ready cache entry share the same raster.
+    if (!old || old.key === keepKey || pageCache.current.get(old.key)?.buffer === old.buffer) return
     old.buffer.width = 0; old.buffer.height = 0; old.layer.replaceChildren()
     if (old.raster.precision) { old.raster.precision.buffer.width = 0; old.raster.precision.buffer.height = 0; old.raster.precision = undefined }
   }
@@ -610,20 +636,22 @@ export default function PdfPane(props: Props) {
     oversizedPrefetchKeys.current.clear()
     committedPage.current = null; committedKey.current = ''; committedBuffer.current = null
     detailRegion.current = null; displayedScale.current = 1
-    if (canvasRef.current) { canvasRef.current.width = 0; canvasRef.current.height = 0 }
+    contentRef.current?.replaceChildren()
     if (detailRef.current) { detailRef.current.width = 0; detailRef.current.height = 0; detailRef.current.style.display = 'none' }
     layerRef.current?.replaceChildren()
     const view = props.restoreView?.documentId === session?.id ? props.restoreView ?? null : null
     pendingView.current = view
     lastView.current = view
     setPageDraft(null); setZoomDraft(null)
-    setVisible([view?.page ?? 1]); selectedPages.current.clear(); setSelectionPages([])
+    if (!props.embeddedPage) {
+      setVisible([view?.page ?? 1]); selectedPages.current.clear(); setSelectionPages([])
+    }
     setPageNumber(view?.page ?? 1)
     const initialScale = view?.scale ?? 1, initialRotation = view?.rotation ?? 0, initialMode = view?.mode ?? readingMode
     queuedScale.current = initialScale
     setScale(initialScale); setRotation(initialRotation)
     if (view) setReadingMode(view.mode)
-    setRectangles([]); setRendered(null)
+    setRectangles(previous => previous.length ? [] : previous); setRendered(null)
     clearHoverTimer(); setActiveCard(null); setShowEmptyFields(false); setCopiedTag('')
     setBusy(false); setDetailBusy(false); setRenderError(''); setPanning(false)
     panStart.current = null; pointerStart.current = null; zoomAnchor.current = null; activeZoom.current = null
@@ -821,6 +849,10 @@ export default function PdfPane(props: Props) {
   const isOffscreen = Boolean(props.collapsed || props.offscreen)
   const offscreenRef = useRef(isOffscreen)
   offscreenRef.current = isOffscreen
+  const neighborSide = useRef(props.neighborSide)
+  neighborSide.current = props.neighborSide
+  const needsText = useRef(false)
+  needsText.current = !!navigation || !!matches.byPage.get(pageNumber)?.length || effectiveAnnotationMode
   const direction = useRef({ page: pageNumber, step: 1 })
   if (direction.current.page !== pageNumber) {
     direction.current = { page: pageNumber, step: Math.sign(pageNumber - direction.current.page) }
@@ -829,7 +861,8 @@ export default function PdfPane(props: Props) {
   function trimCache(newKey?: string) {
     const cache = pageCache.current
     const policy = cachePolicy.current
-    const protectedKey = (key: string) => key === activeKey.current || key === committedKey.current || policy.protectedKeys.has(key)
+    const protectedKey = (key: string) => key === activeKey.current || key === committedKey.current ||
+      policy.protectedKeys.has(key) || cache.get(key)?.buffer.isConnected
     const overBudget = () => cache.size > policy.pageLimit || [...cache.values()].reduce((total, item) => total + item.buffer.width * item.buffer.height, 0) > policy.cacheLimit || [...cache.values()].reduce((total, item) => total + item.divs.length, 0) > maxCachedTextDivs
     while (overBudget()) {
       const victim = [...cache.keys()].find(key => !protectedKey(key))
@@ -868,16 +901,24 @@ export default function PdfPane(props: Props) {
     let cancelled = false
     for (const job of backgroundJobs.current) job.cancel()
     backgroundJobs.current.clear()
-    const canvas = canvasRef.current, layer = layerRef.current, paper = paperRef.current
-    if (!session || !canvas || !layer || !paper) return
+    if (!session || !contentRef.current || !layerRef.current || !paperRef.current) return
     const cached = pageCache.current.get(renderKey)
     if (cached) {
       cachePage(cached); setRendered(cached); setRenderError(cached.error); setBusy(false)
       return
     }
-    setBusy(true); setRenderError('')
-    const job = preparePage(session, pageNumber, rotation, slot, () => offscreenRef.current ? 2 : 0,
-      preview => { if (!cancelled) setRendered(preview) }, undefined, props.previewPixels)
+    if (!props.embeddedPage) setBusy(true)
+    setRenderError('')
+    const motion = props.flowMotion
+    const priority = () => {
+      if (!offscreenRef.current) return 0
+      if (!motion || performance.now() >= motion.current.until) return 2
+      return neighborSide.current === motion.current.direction ? 2 : 3
+    }
+    const job = preparePage(session, pageNumber, rotation, slot, priority,
+      preview => { if (!cancelled) setRendered(preview) }, undefined, props.previewPixels,
+      motion ? () => (offscreenRef.current || motion.current.fast) && performance.now() < motion.current.until &&
+        !needsText.current && getSelection()?.isCollapsed === true : undefined)
     void job.promise.then(entry => {
       if (cancelled) return
       cachePage(entry); setRendered(entry); setRenderError(entry.error)
@@ -929,13 +970,13 @@ export default function PdfPane(props: Props) {
 
   useLayoutEffect(() => {
     if (!rendered || rendered.key !== renderKey || !paperRef.current) return
-    const canvas = canvasRef.current, layer = layerRef.current, paper = paperRef.current
+    const canvas = rendered.buffer, layer = layerRef.current, paper = paperRef.current
     const content = contentRef.current, scroll = scrollRef.current
-    if (!canvas || !layer || !content || !scroll) return
+    if (!layer || !content || !scroll) return
     const pageChanged = committedKey.current !== rendered.key
     if (pageChanged || committedBuffer.current !== rendered.buffer) {
-      canvas.width = rendered.buffer.width; canvas.height = rendered.buffer.height
-      canvas.getContext('2d', { alpha: false })!.drawImage(rendered.buffer, 0, 0)
+      canvas.className = 'base-canvas'
+      content.replaceChildren(canvas)
       canvas.style.width = `${rendered.width}px`; canvas.style.height = `${rendered.height}px`
       content.style.width = `${rendered.width}px`; content.style.height = `${rendered.height}px`
       committedBuffer.current = rendered.buffer
@@ -1004,8 +1045,9 @@ export default function PdfPane(props: Props) {
   }, [rendered, pageNumber, renderKey, scale])
 
   useLayoutEffect(() => {
-    if (!rendered?.textReady || rendered.key !== renderKey || !paperRef.current) {
-      setRectangles([])
+    const pageMatches = matches.byPage.get(pageNumber)
+    if (!rendered?.textReady || rendered.key !== renderKey || !paperRef.current || !pageMatches?.length) {
+      setRectangles(previous => previous.length ? [] : previous)
       return
     }
     const origin = paperRef.current.getBoundingClientRect()
@@ -1013,7 +1055,7 @@ export default function PdfPane(props: Props) {
     const next: Rectangle[] = []
     const segments = rendered.index.segments
     let annotViewport: ReturnType<PDFPageProxy['getViewport']> | null = null
-    for (const match of matches.byPage.get(pageNumber) ?? noMatches) {
+    for (const match of pageMatches) {
       if (match.annotationRect) {
         annotViewport ??= rendered.page.getViewport({ scale: 1, rotation: (rendered.page.rotate + rotation) % 360 })
         next.push({ ...match, ...projectPdfRect(annotViewport, match.annotationRect) })
@@ -1135,7 +1177,7 @@ export default function PdfPane(props: Props) {
   useEffect(() => {
     const scroll = scrollRef.current
     if (!scroll || props.embeddedPage) return
-    let frame = 0, reportTimer = 0
+    let frame = 0, reportTimer = 0, directionTimer = 0
     const invalidate = () => {
       cancelAnimationFrame(frame)
       frame = requestAnimationFrame(() => {
@@ -1150,12 +1192,27 @@ export default function PdfPane(props: Props) {
         }
       })
     }
+    let previousTop = scroll.scrollTop
+    setFastDirection(0)
     const onScroll = () => {
       clearHoverTimer()
       if (activeCardRef.current && !activeCardRef.current.pinned) setActiveCard(null)
-      if (readingMode === 'continuous-scroll') invalidate()
+      if (readingMode === 'continuous-scroll') {
+        const delta = scroll.scrollTop - previousTop
+        if (delta) {
+          const fast = Math.abs(delta) > scroll.clientHeight * 0.12
+          flowMotion.current = { until: performance.now() + 180, direction: Math.sign(delta), fast }
+          setFastDirection(fast ? Math.sign(delta) : 0)
+          clearTimeout(directionTimer)
+          if (fast) directionTimer = window.setTimeout(() => setFastDirection(0), 180)
+        }
+        previousTop = scroll.scrollTop
+        invalidate()
+      }
       if (!reportTimer) reportTimer = window.setTimeout(() => {
-        reportTimer = 0; setViewRevision(value => value + 1); reportView()
+        reportTimer = 0
+        if (activeCardRef.current || pendingAutoFit.current || navigation) setViewRevision(value => value + 1)
+        reportView()
       }, 120)
     }
     const onSelection = () => {
@@ -1186,8 +1243,8 @@ export default function PdfPane(props: Props) {
     })
     observer.observe(scroll)
     invalidate()
-    return () => { clearTimeout(reportTimer); cancelAnimationFrame(frame); observer.disconnect(); scroll.removeEventListener('scroll', onScroll); document.removeEventListener('selectionchange', onSelection) }
-  }, [readingMode, session?.id, layout])
+    return () => { clearTimeout(directionTimer); clearTimeout(reportTimer); cancelAnimationFrame(frame); observer.disconnect(); scroll.removeEventListener('scroll', onScroll); document.removeEventListener('selectionchange', onSelection) }
+  }, [readingMode, session?.id, layout, navigation])
 
   const handleWheel = useEffectEvent((event: WheelEvent) => {
     const scroll = scrollRef.current
@@ -1305,9 +1362,12 @@ export default function PdfPane(props: Props) {
     const abort = new AbortController()
     let dirty = false, running = false, timer = 0, refillTimer = 0, refill = false
     let task: RenderTask | undefined
+    let stale = false, lastCancel = -Infinity
+    let drawingRegion: Region | undefined
     let previousTop = scroll.scrollTop, previousLeft = scroll.scrollLeft, previousTime = performance.now()
     let velocityX = 0, velocityY = 0
     const pageWidth = rendered.width * scale, pageHeight = rendered.height * scale
+    const nativePreview = props.embeddedPage && pageWidth === rendered.buffer.width && pageHeight === rendered.buffer.height
     function currentVisible(): Region | null {
       if (!scroll || !paper || !scroll.clientWidth || !scroll.clientHeight) return null
       const area = scroll.getBoundingClientRect(), origin = paper.getBoundingClientRect()
@@ -1326,6 +1386,14 @@ export default function PdfPane(props: Props) {
       velocityX = (scroll.scrollLeft - previousLeft) / elapsed
       velocityY = (scroll.scrollTop - previousTop) / elapsed
       previousLeft = scroll.scrollLeft; previousTop = scroll.scrollTop; previousTime = now
+      if (task && drawingRegion && !stale && now - lastCancel >= 120) {
+        const visible = currentVisible()
+        if (!visible || !overlap(drawingRegion, visible)) {
+          stale = true
+          lastCancel = now
+          task.cancel()
+        }
+      }
       dirty = true; refill = false
       schedule(initialDelay)
       clearTimeout(refillTimer)
@@ -1346,6 +1414,11 @@ export default function PdfPane(props: Props) {
       let retained = false
       const started = performance.now()
       try {
+        if (nativePreview && window.devicePixelRatio === 1) {
+          if (detailRef.current) detailRef.current.style.display = 'none'
+          detailRegion.current = null
+          return
+        }
         const dpr = window.devicePixelRatio || 1
         const lookAhead = Math.min(300, detailLatency.current + 45)
         const bias = (velocity: number, size: number) => performance.now() - previousTime > 200 ? 0 :
@@ -1358,8 +1431,8 @@ export default function PdfPane(props: Props) {
         const detail = detailRef.current
         if (!detail) return
         const actual = currentVisible()
-        if (!actual) return
         const ax = bias(velocityX, scroll.clientWidth), ay = bias(velocityY, scroll.clientHeight)
+        if (!actual || !needsDetail(detailRegion.current, actual, pageWidth, pageHeight, scale, dpr, ax, ay, refill)) return
         const padX = scroll.clientWidth * 0.35, padY = scroll.clientHeight * 0.35
         const left = Math.max(0, Math.floor((actual.left - padX + Math.min(0, ax)) * dpr) / dpr)
         const top = Math.max(0, Math.floor((actual.top - padY + Math.min(0, ay)) * dpr) / dpr)
@@ -1367,15 +1440,29 @@ export default function PdfPane(props: Props) {
         const bottom = Math.min(pageHeight, Math.ceil((actual.top + actual.height + padY + Math.max(0, ay)) * dpr) / dpr)
         const width = right - left, height = bottom - top
         const region = { left, top, width, height, scale, dpr }
-        setDetailBusy(true)
         const ratio = Math.min(dpr, 2, 8192 / width, 8192 / height, Math.sqrt((props.precisionPixels ?? detailPixelBudget) / (width * height)))
         buffer = document.createElement('canvas')
         buffer.width = Math.max(1, Math.floor(width * ratio)); buffer.height = Math.max(1, Math.floor(height * ratio))
         const effectiveRotation = (rendered.page.rotate + rotation) % 360
         const sx = buffer.width / width, sy = buffer.height / height
-        task = rendered.page.render({ canvas: buffer, viewport: rendered.page.getViewport({ scale, rotation: effectiveRotation }),
-          transform: [sx, 0, 0, sy, -left * sx, -top * sy], background: '#ffffff' })
-        try { await task.promise } finally { task = undefined }
+        const bounds = rendered.bounds
+        // PDF.js records operation bounds in 1/256-page units. Include one extra unit at each edge.
+        const x0 = left / pageWidth - 1 / 256, x1 = right / pageWidth + 1 / 256
+        const y0 = top / pageHeight - 1 / 256, y1 = bottom / pageHeight + 1 / 256
+        const busyTimer = props.embeddedPage ? 0 : window.setTimeout(() => { if (!cancelled) setDetailBusy(true) }, 80)
+        try {
+          stale = false
+          drawingRegion = region
+          task = rendered.page.render({ canvas: buffer, viewport: rendered.page.getViewport({ scale, rotation: effectiveRotation }),
+            operationsFilter: bounds && scale > 1 ? (i, list) => bounds.length !== list.fnArray.length ||
+              (!bounds.isEmpty(i) && bounds.minX(i) <= x1 && bounds.maxX(i) >= x0 &&
+                bounds.minY(i) <= y1 && bounds.maxY(i) >= y0) : undefined,
+            transform: [sx, 0, 0, sy, -left * sx, -top * sy], background: '#ffffff' })
+          await task.promise
+        } catch (error) {
+          if (stale && error instanceof Error && error.name === 'RenderingCancelledException') return
+          throw error
+        } finally { task = undefined; drawingRegion = undefined; clearTimeout(busyTimer) }
         if (cancelled || requestedScale.current !== scale || activeKey.current !== renderKey) return
         const latest = currentVisible(), previousRegion = detailRegion.current
         if (!latest || overlap(region, latest) === 0 ||
@@ -1404,7 +1491,7 @@ export default function PdfPane(props: Props) {
         release?.()
         running = false
         if (!cancelled) {
-          setDetailBusy(false)
+          if (!props.embeddedPage) setDetailBusy(false)
           if (dirty) schedule()
         }
       }
@@ -1516,7 +1603,7 @@ export default function PdfPane(props: Props) {
   }
 
   const paper = <div className="paper" ref={paperRef} data-page={pageNumber}>
-    <div className="page-content" ref={contentRef}><canvas ref={canvasRef} className="base-canvas" /></div>
+    <div className="page-content" ref={contentRef} />
     <canvas ref={detailRef} className="detail-canvas" style={{ display: 'none' }} />
     <div ref={layerRef} className="textLayer" onPointerDown={event => { pointerStart.current = { x: event.clientX, y: event.clientY } }} onClick={clickText} />
     {dim && rectangles.length > 0 && <svg className="dim-layer" width="100%" height="100%">
@@ -1705,6 +1792,7 @@ export default function PdfPane(props: Props) {
       <button onClick={() => downloadBlob(captureFallback, `${session?.name ?? 'drawing'}.png`)}>另存 PNG</button>}</div>}
     <div className={`pdf-scroll ${handTool && tool.mode === 'read' ? 'hand-tool' : ''} ${panning ? 'is-panning' : ''}`} ref={scrollRef}
       onPointerDownCapture={event => {
+        flowMotion.current.until = 0
         suppressClick.current = false
         if (event.button !== 1 && !(handTool && tool.mode === 'read' && event.button === 0)) return
         event.preventDefault()
@@ -1718,8 +1806,8 @@ export default function PdfPane(props: Props) {
       onPointerMove={event => {
         const start = panStart.current
         if (!start || start.pointerId !== event.pointerId) return
-        event.currentTarget.scrollLeft = start.left + start.x - event.clientX
-        event.currentTarget.scrollTop = start.top + start.y - event.clientY
+        event.currentTarget.scrollTo({ left: start.left + start.x - event.clientX,
+          top: start.top + start.y - event.clientY, behavior: 'instant' })
       }}
       onPointerUp={event => {
         if (panStart.current?.pointerId !== event.pointerId) return
@@ -1757,7 +1845,8 @@ export default function PdfPane(props: Props) {
             <PdfPane {...props} embeddedPage={page.page} sharedScroll={scrollRef}
               sharedScale={scale} sharedRotation={rotation} sharedCache={pageCache} protectedKeys={protectedKeys}
               sharedAnnotationController={annotationController}
-              parentViewRevision={viewRevision}
+              parentViewRevision={viewRevision} flowMotion={flowMotion}
+              neighborSide={page.page < visible[0] ? -1 : 1}
               offscreen={!visible.includes(page.page)}
               previewPixels={Math.floor(6000000 / Math.max(3, mountedPages.length))}
               precisionPixels={Math.floor(detailPixelBudget / Math.max(1, visible.length))}

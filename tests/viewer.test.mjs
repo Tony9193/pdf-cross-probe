@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { after, afterEach, before, beforeEach, test } from 'node:test'
 import { mkdirSync, readFileSync } from 'node:fs'
-import { createServer } from 'vite'
+import { createServer, preview } from 'vite'
 import { chromium } from 'playwright-core'
 import { beginText, degrees, endText, moveText, PDFDocument, PDFHexString, PDFName, PDFString, popGraphicsState, pushGraphicsState,
   setFontAndSize, setTextRenderingMode, showText, StandardFonts, TextRenderingMode } from 'pdf-lib'
@@ -106,8 +106,12 @@ function termResult(target, term = 'GND') {
 before(async () => {
   fixture = await makePdf()
   replacement = await makePdf(false)
-  server = await createServer({ server: { host: '127.0.0.1', port: 0, watch: { ignored: ['**/release/**', '**/artifacts/**'] } } })
-  await server.listen()
+  if (process.env.PDF_TEST_MOTION === '1' && process.env.PDF_MOTION_BUILD) {
+    server = await preview({ build: { outDir: process.env.PDF_MOTION_BUILD }, preview: { host: '127.0.0.1', port: 0 } })
+  } else {
+    server = await createServer({ server: { host: '127.0.0.1', port: 0, watch: { ignored: ['**/release/**', '**/artifacts/**'] } } })
+    await server.listen()
+  }
   url = server.resolvedUrls.local[0]
   browser = await launchTestBrowser()
   mkdirSync('artifacts', { recursive: true })
@@ -951,6 +955,141 @@ test('new-page graphics appear before a delayed text layer without stale highlig
   assert.ok(await page.locator('[data-slot="0"] .textLayer span').count() > 0)
 })
 
+test('zoomed linework and small text match an unfiltered PDF render after a pan', { timeout: 60000 }, async () => {
+  const pdf = await PDFDocument.create(), sheet = pdf.addPage([640, 800])
+  const font = await pdf.embedFont(StandardFonts.Helvetica)
+  for (let i = 0; i < 80; i++) {
+    sheet.drawLine({ start: { x: 0, y: i * 10 }, end: { x: 640, y: i * 10 + 5 }, thickness: 0.15 })
+    sheet.drawText(`R${i} 10k`, { x: 200, y: i * 10 + 3, size: 4, font })
+  }
+  const bytes = await pdf.save()
+  await upload(page, 0, Buffer.from(bytes), 'precision.pdf')
+  const pane = page.locator('[data-slot="0"]')
+  await pane.getByRole('spinbutton', { name: /缩放百分比/ }).fill('800')
+  await pane.locator('.detail-canvas[data-scale="8"]').waitFor()
+  await pane.locator('.pdf-scroll').evaluate(view => view.scrollTo(1450, 3200))
+  await page.waitForFunction(() => {
+    const view = document.querySelector('[data-slot="0"] .pdf-scroll'), area = view.getBoundingClientRect()
+    const box = view.querySelector('.detail-canvas').getBoundingClientRect()
+    return box.left <= area.left && box.top <= area.top && box.right >= area.left + view.clientWidth &&
+      box.bottom >= area.top + view.clientHeight
+  })
+  const result = await pane.evaluate(async (element, data) => {
+    const library = await import('/node_modules/pdfjs-dist/build/pdf.mjs')
+    library.GlobalWorkerOptions.workerSrc = '/node_modules/pdfjs-dist/build/pdf.worker.mjs'
+    const task = library.getDocument({ data: new Uint8Array(data), standardFontDataUrl: '/pdf-assets/standard_fonts/' })
+    try {
+      const source = await (await task.promise).getPage(1)
+      const tile = element.querySelector('.detail-canvas')
+      const reference = document.createElement('canvas')
+      reference.width = tile.width; reference.height = tile.height
+      const pixels = canvas => canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height).data
+      const actual = pixels(tile)
+      const x = parseFloat(tile.style.left), y = parseFloat(tile.style.top)
+      const sx = tile.width / parseFloat(tile.style.width), sy = tile.height / parseFloat(tile.style.height)
+      await source.render({ canvas: reference, viewport: source.getViewport({ scale: 8 }),
+        transform: [sx, 0, 0, sy, -x * sx, -y * sy], background: '#ffffff' }).promise
+      const expected = pixels(reference)
+      return { ink: expected.some(value => value < 50), equal: actual.every((value, i) => value === expected[i]), sx, sy }
+    } finally { await task.destroy() }
+  }, [...bytes])
+  assert.deepEqual(result, { ink: true, equal: true, sx: 1, sy: 1 })
+})
+
+if (process.env.PDF_TEST_MOTION === '1') test('motion benchmark', { timeout: 240000 }, async () => {
+  const pdf = await PDFDocument.create(), font = await pdf.embedFont(StandardFonts.Helvetica)
+  for (let i = 0; i < 16; i++) {
+    const sheet = pdf.addPage([1000, 800])
+    for (let j = 0; j < 800; j++) {
+      const x = 50 * (j % 20), y = 20 * Math.floor(j / 20)
+      sheet.drawLine({ start: { x, y }, end: { x: x + 48, y }, thickness: 0.25 })
+      sheet.drawText(`R${i}-${j}`, { x, y: y + 4, size: 7, font })
+    }
+  }
+  const data = Buffer.from(await pdf.save())
+  for (const panes of [1, 2]) {
+    const active = Array.from({ length: panes }, (_, i) => page.locator(`[data-slot="${i}"]`))
+    for (const [i, pane] of active.entries()) {
+      await upload(page, i, data)
+      await pane.getByRole('button', { name: /连续阅读/ }).click()
+      await pane.getByRole('spinbutton', { name: /缩放百分比/ }).fill('100')
+      await pane.locator('[data-flow-page="1"] [data-render-phase="ready"]').waitFor()
+    }
+    for (const mode of ['flow', 'pan']) {
+      if (mode === 'pan') {
+        for (const [i, pane] of active.entries()) {
+          await pane.getByRole('button', { name: /连续阅读/ }).click()
+          await upload(page, i, data, `pan-${i}.pdf`)
+          await pane.getByRole('spinbutton', { name: /缩放百分比/ }).fill('1000')
+          await pane.locator('.detail-canvas[data-scale="10"]').waitFor()
+        }
+        await active[0].locator('.pdf-scroll').evaluate(view => view.scrollTo(0, 0))
+        const box = await active[0].locator('.pdf-scroll').boundingBox()
+        await page.mouse.move(box.x + 50, box.y + 50)
+        await page.mouse.down({ button: 'middle' })
+      }
+      const samples = await page.evaluate(async ({ panes, mode }) => {
+        const views = Array.from({ length: panes }, (_, i) => document.querySelector(`[data-slot="${i}"] .pdf-scroll`))
+        const frame = () => new Promise(resolve => requestAnimationFrame(() => resolve(performance.now())))
+        const results = []
+        for (let run = 0; run < 6; run++) {
+          for (const view of views) view.scrollTo(0, 0)
+          await new Promise(resolve => setTimeout(resolve, 400))
+          const top = views[0].getBoundingClientRect().top
+          const origin = mode === 'flow' ? views[0].querySelector('.page-flow').getBoundingClientRect().top - top : 0
+          let last = await frame(), blank = 0, peak = 0, misses = 0, uncovered = 0
+          const times = []
+          for (let i = 1; i <= 60; i++) {
+            const step = i <= 40 ? i : 80 - i
+            for (const view of views) {
+              if (mode === 'flow') view.scrollTop = step * 270
+              else if (view === views[0]) {
+                view.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, pointerId: 1, buttons: 4,
+                  clientX: view.getBoundingClientRect().left + 50 - step * 110, clientY: top + 50 - step * 85 }))
+              } else view.scrollTo(step * 110, step * 85)
+            }
+            const now = await frame(), dt = now - last
+            last = now; times.push(dt)
+            const view = views[0]
+            peak = Math.max(peak, [...view.querySelectorAll('canvas')].reduce((n, c) => n + c.width * c.height, 0))
+            if (mode === 'flow') {
+              const y = view.scrollTop - origin
+              for (let p = Math.max(0, Math.floor(y / 820)); p * 820 < y + view.clientHeight; p++) {
+                const height = Math.max(0, Math.min(y + view.clientHeight, p * 820 + 800) - Math.max(y, p * 820))
+                if (!view.querySelector(`[data-flow-page="${p + 1}"] [data-rendered-page="${p + 1}"] .base-canvas`))
+                  blank += dt * height / view.clientHeight
+              }
+            } else {
+              if (Math.abs(view.scrollLeft - step * 110) > 2 || Math.abs(view.scrollTop - step * 85) > 2) misses++
+              const box = view.querySelector('.detail-canvas').getBoundingClientRect(), area = view.getBoundingClientRect()
+              const width = Math.max(0, Math.min(area.left + view.clientWidth, box.right) - Math.max(area.left, box.left))
+              const height = Math.max(0, Math.min(area.top + view.clientHeight, box.bottom) - Math.max(area.top, box.top))
+              uncovered += 1 - width * height / (view.clientWidth * view.clientHeight)
+            }
+          }
+          let settled = last
+          if (mode === 'pan') {
+            const view = views[0], area = view.getBoundingClientRect()
+            while (settled - last < 3000) {
+              const box = view.querySelector('.detail-canvas').getBoundingClientRect()
+              if (box.left <= area.left + 1 && box.top <= area.top + 1 &&
+                  box.right >= area.left + view.clientWidth - 1 && box.bottom >= area.top + view.clientHeight - 1) break
+              settled = await frame()
+            }
+          }
+          if (!views.every(view => view.isConnected)) throw new Error('Viewer detached during motion')
+          if (run) results.push({ blank: Math.round(blank), uncovered: Math.round(uncovered * 100 / 60), p95: Math.round(times.sort((a,b) => a-b)[56]),
+            settle: Math.round(settled - last), peak, misses })
+        }
+        return results
+      }, { panes, mode })
+      if (mode === 'pan') await page.mouse.up({ button: 'middle' })
+      console.log('motion', panes, mode, JSON.stringify(samples))
+      assert.ok(samples.every(s => !s.misses && s.settle < 3000))
+    }
+  }
+})
+
 test('precision rendering makes progress during sustained scrolling', { timeout: 60000 }, async () => {
   await addTerm(page, 'R3501')
   await page.getByRole('spinbutton', { name: '文档 A 缩放百分比', exact: true }).fill('1000')
@@ -1561,8 +1700,12 @@ test('detaching B preserves its page, zoom and reading position', { timeout: 600
 })
 
 test('settings dialog, theme switch, sidebar collapse, pane swap, 90deg rotation and shortcuts work smoothly', { timeout: 60000 }, async () => {
+  assert.equal(await page.evaluate(() => document.documentElement.dataset.style), 'material_1')
+  assert.equal(await page.locator('.app-header').evaluate(el => getComputedStyle(el).backgroundColor), 'rgb(63, 81, 181)')
+  await page.locator('img.brand-badge').evaluate(img => img.decode())
   await addTerm(page, 'GND')
   await page.waitForFunction(() => document.querySelector('[data-position="0:GND"]')?.textContent === '1 / 5')
+  await page.screenshot({ path: 'artifacts/material-1-light.png' })
   await page.keyboard.press('F3')
   await page.waitForFunction(() => document.querySelector('[data-position="0:GND"]')?.textContent === '2 / 5')
   await page.keyboard.press('Shift+F3')
@@ -1591,6 +1734,9 @@ test('settings dialog, theme switch, sidebar collapse, pane swap, 90deg rotation
   await dialog.waitFor()
   await dialog.getByRole('radio', { name: '暗黑 CAD' }).click()
   assert.equal(await page.evaluate(() => document.documentElement.dataset.theme), 'dark')
+  assert.equal(await dialog.getByRole('radio', { name: /Material 1/ }).getAttribute('aria-checked'), 'true')
+  assert.equal(await page.locator('.app-header').evaluate(el => getComputedStyle(el).backgroundColor), 'rgb(40, 53, 147)')
+  await page.screenshot({ path: 'artifacts/material-1-dark.png' })
   await dialog.getByRole('radio', { name: /Windows 11/ }).click()
   assert.equal(await page.evaluate(() => document.documentElement.dataset.style), 'win11')
   assert.equal(await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue('--accent').trim()), '#60cdff')
@@ -1612,6 +1758,8 @@ test('settings dialog, theme switch, sidebar collapse, pane swap, 90deg rotation
   assert.equal(await page.evaluate(() => document.documentElement.dataset.style), 'classic')
   await dialog.getByRole('button', { name: '关闭设置' }).click()
   assert.equal(await dialog.count(), 0)
+  await page.reload()
+  await page.locator('html[data-style="classic"]').waitFor({ state: 'attached' })
 })
 
 test('external open selector handles legacy settings migration, replacement confirmation, races, mobile layout and collapsed replacements', { timeout: 60000 }, async () => {
@@ -1779,6 +1927,7 @@ test('top-right toolbox icon opens independent tool windows and cross-probes BOM
   await picker.getByRole('button', { name: /BOM 位号 \/ 用量体检工具/ }).click()
   const bomPage = await bomPopupPromise
   await bomPage.getByRole('heading', { name: 'BOM 位号 / 用量体检工具', exact: true }).waitFor({ timeout: 30000 })
+  assert.equal(await bomPage.evaluate(() => document.documentElement.dataset.style), 'material_1')
   assert.equal(await picker.count(), 0)
 
   const bomCsv = Buffer.from('\uFEFF序号,料号,中文名称,规格,厂商料号,用量,位号\n1,PN-001,贴片电阻 0402,10K 1% 0402,RC0402FR-0710KL,2,R3501\n', 'utf8')

@@ -55,6 +55,8 @@ A 100% **local, offline** dual-pane PDF.js viewer for hardware schematic & PCB r
 
 ### 核心功能
 
+- **快速看图（v1.3.3）**：连续阅读快速滚动时，优先准备移动方向上的页面，图面先显示，文字选择层可能稍后出现。放大后可按住中键或使用抓手拖动；精绘优先处理当前视野，无需额外设置。
+
 - **双栏 PDF 联动与位号交叉定位**：在 A / B 面板分别打开原理图与 PCB 位号图/丝印图；支持每行输入多个位号或网络名批量追加高亮，也支持直接点击图纸文字自动识别完整词并定位另一份图纸的首个命中（相邻拆字片段自动合并为完整高亮框）。
 - **Smart PDF 元件详细注释与参数卡片（纯静态安全解析）**：兼容 Altium Designer Smart PDF（`ShowCompProps_*` / `app.popUpMenu` 器件属性）、AcroForm 提示文本（`/TU`）及标准 PDF 批注（`/Text`、`/Square`、`/Popup` 等），零脚本执行。点击面板工具栏「查看元件注释」按钮（含本页注释数角标）即可标出所有元件热区：鼠标停稳约 `450ms` 自动预览（划过不闪屏），点击立即固定结构化键值卡片（默认折叠空值行、支持一键展开、复制单行/全部参数或直接加入左侧联动搜索）；左侧搜索栏还提供可选「含元件注释」开关，支持直接搜索隐藏在注释中的内部料号、封装、容值并定位高亮对应元件框。
 - **红笔批注与高清截图（v1.3.0）**：顶部「画笔」支持自由笔、红框、箭头、荧光笔和文字便签；选便签后先输入文字，再点击图面放置。面板的「批注与截图」菜单可保存/导入同一份 PDF 的 JSON 批注，或复制可视图面、框选区域。PNG 按可视尺寸的 2× 重新绘制，较大选区会受内存和像素预算限制；剪贴板不可用时可另存 PNG。批注、截图都不会改动原 PDF。
@@ -64,7 +66,7 @@ A 100% **local, offline** dual-pane PDF.js viewer for hardware schematic & PCB r
 - **独立双屏窗口与多工作区隔离**：点击「双屏窗口」可将 B 面板分离至独立桌面窗口拖到副屏；「新建窗口」或从资源管理器打开外部 PDF 时可创建或选择独立 A/B 工作区，支持一键注册 Windows 右键菜单（无需管理员权限），替换已有图纸前会显示原文件名确认。
 - **三种阅读模式与精细渲染**：支持单页按钮翻页、多页连续滚动（混合页面尺寸虚拟化与跨页选字复制）及滚轮边界翻页；`Ctrl + 滚轮` 围绕鼠标指针精确缩放（`10% ~ 3200%`），支持 `90°` 旋转（`R`）、A/B 面板互换、分隔条拖到底平滑收起，以及 Windows 剩余内存自适应栅格缓存预算。A/B 工具栏始终等高且不换行；单栏变窄时只显示基本操作，点击右侧「…」展开其他工具，不挤占图面。
 - **全平台与多架构原生支持**：统一适配 **Windows（x64 / ARM64）**、**macOS（Apple Silicon `arm64` / Intel `x64`）** 与 **Linux（x64 / ARM64）**，内置跨平台菜单快捷键（`⌘` / `Ctrl`）、macOS 访达 `open-file` 与程序坞拖放打开、Windows 右键菜单注册与 Linux XDG `.desktop` 免 root 桌面关联、Windows / macOS 系统主题强调色实时同步（Material You 动态取色）、Linux `/proc/meminfo` 与 Windows 剩余内存自适应栅格缓存预算，以及按系统与架构绑定的 Ed25519 签名更新机制。
-- **多风格主题与明暗双色阶**：设置弹窗支持将「浅色清爽 / 暗黑 CAD / 跟随系统」与 **7 套经典界面风格**自由组合——包括**经典工程**、**Windows 11（Fluent 2）**、**macOS 极简（Sonoma）**、**Material You（动态跟随 Windows / macOS 系统主题色）**、**Catppuccin（Latte / Mocha）**、**Nord 极地**及**护眼暖纸（Solarized）**，带实时缩略预览并同步至双屏 B 窗口与独立小工具窗口。
+- **界面风格**：首次使用默认采用 **Material 1**（初代 Material Design 的靛蓝顶栏、橙色强调、纸张投影和水波纹反馈）。升级保留已保存的风格。可在「设置 → 界面风格」切换 Material 1、经典工程、Windows 11、macOS 极简、Material You（动态跟随 Windows / macOS 系统强调色）、Catppuccin、Nord 极地及护眼暖纸共 8 套风格，搭配浅色、暗黑 CAD 或跟随系统，同步至双屏 B 窗口与独立工具窗口。
 - **加密 PDF 支持**：支持标准 RC4、AES-128、AES-256 密码 PDF，密码仅存当前会话内存，不写入配置、URL 或日志。
 - **右上角「工程小工具」独立窗口工具箱**（纯本机离线、不占用 PDF 缓存、不干扰外部 PDF 工作区选择）：
   - **BOM 双文件比对工具**：零依赖解析 `.xlsx / .xlsm / .csv / .tsv`（兼容 UTF-8 / GBK），支持内部 PLM 模板 × CAD 导出跨格式比对（行差异、位号归属、主料用量三维核对），支持导出差异 CSV、一键生成结构化 ECN 变更摘要，以及点击位号一键回跳原 PDF 窗口定位。
@@ -144,7 +146,7 @@ The Windows desktop viewer automatically shares an optional raster-cache budget 
 - Drag across selectable PDF text to see a blue selection and use Ctrl+C (or the desktop right-click menu) to copy it; paste with Ctrl+V into an editable field or another application. Switch off the hand tool first. Image-only or non-extractable text cannot be selected this way.
 - Drag the divider between the two document panes to resize them, or double-click it to return to an even split. Dragging the divider all the way to either edge smoothly collapses that pane and leaves a triangle tab on the edge; click or drag the triangle tab inward to expand the pane back to its previous split. The divider also supports arrow keys, Home and End; the horizontal and vertical layouts keep independent proportions.
 - Toggle the left search sidebar (`Ctrl+F` to focus search), swap A/B pane positions with one click, rotate a diagram in 90° steps (`R` shortcut or toolbar button), and use `F3` / `Shift+F3` to step through matches.
-- Open the Preferences dialog (`设置`) to switch color schemes (Light, Dark CAD, or System) combined with 7 built-in UI theme styles (Classic Engineering, Windows 11 Fluent 2, macOS Minimal, Material You / Material 3, Catppuccin Latte/Mocha, Nord Arctic, and Solarized Warm Paper) synchronized across detached and toolbox windows, adjust PADS spotlight mask opacity, set default highlight/tolerance/auto-fit/layout-memory preferences, and register or remove per-user Windows Explorer right-click menu & "Open with" associations without administrator privileges. External PDF launches always prompt for a new workspace or an existing workspace's A/B slot and ask for confirmation before replacing an existing drawing.
+- Open Preferences (`设置`) to choose Light, Dark CAD, or System and one of eight styles: Material 1 (default for new users), Classic Engineering, Windows 11 Fluent 2, macOS Minimal, Material You / Material 3, Catppuccin Latte/Mocha, Nord Arctic, or Solarized Warm Paper. Saved styles persist across upgrades and sync to detached and toolbox windows. Preferences also control PADS spotlight opacity, highlighting, tolerance, auto-fit, layout memory, and per-user Windows Explorer integration. External PDF launches always prompt for a new workspace or an existing workspace's A/B slot and ask for confirmation before replacing an existing drawing.
 - Click the **工程小工具** wrench icon in the top-right toolbar to open the offline Hardware & PCBA Toolbox selector and launch independent sandboxed tool windows without disturbing loaded PDFs or raster-cache budgets:
   - **BOM 双文件比对工具**: Zero-dependency `.xlsx / .xlsm / .csv / .tsv` cross-format comparison (PLM template × CAD export) across row diffs, RefDes ownership, and primary quantities, with CSV export, structured ECN change summary generation, and one-click RefDes cross-probing back to the originating PDF workspace.
   - **BOM 位号 / 用量体检工具**: Multi-sheet automatic BOM header detection, `Qty == RefDes count` verification, cross-row non-alternate duplicate RefDes detection, cross-group duplicate manufacturer part number detection, RefDes-prefix/category & package footprint sanity checks, CSV export, and one-click RefDes cross-probing.
@@ -185,6 +187,8 @@ The installer stages files next to the portable directory, preserves extra local
 Published v1.0.0 has no updater, and v1.1.0 through v1.1.2 may fail when GitHub redirects an update request. Manually install v1.1.3 or later once to obtain the fixed updater. Encrypted PDFs require their password again after restarting. See [PUBLISHING.md](PUBLISHING.md) for signing-key custody and signed release publication.
 
 ## Verification
+
+For the optional local motion benchmark, run `npm.cmd run build`, set `PDF_TEST_MOTION=1` and `PDF_MOTION_BUILD=dist`, then run `node --experimental-strip-types --test --test-name-pattern="motion benchmark" tests/viewer.test.mjs`. The synthetic workload moves one or both panes. It samples pane A's missing preview area integrated over time (equivalent full-view milliseconds), frame intervals (P95 in ms), uncovered detail area (%), and time to full detail coverage after a pan. Compare repeated runs on the same machine; these are not CI timing gates.
 
 ```powershell
 npm.cmd test

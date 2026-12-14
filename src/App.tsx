@@ -1,7 +1,7 @@
 import { Fragment, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { PasswordResponses } from 'pdfjs-dist'
 import type { PDFDocumentLoadingTask } from 'pdfjs-dist'
-import { Activity, ArrowLeftRight, ArrowUpCircle, Calculator, Check, ChevronLeft, ChevronRight, ClipboardCheck, Columns2, Cpu, Download, Eraser, ExternalLink, FileDiff, MessageSquareText, Monitor, MonitorUp, Moon, MousePointerClick, PanelLeftClose, PanelLeftOpen, PanelsTopLeft, Pencil, Plus, RefreshCw, Rows2, Search, Settings, Sparkles, Spotlight, Square, Sun, Thermometer, Trash2, Undo2, Wrench, X } from 'lucide-react'
+import { Activity, ArrowLeftRight, ArrowUpCircle, Calculator, Check, ChevronLeft, ChevronRight, ClipboardCheck, Columns2, Cpu, Download, Eraser, ExternalLink, FileDiff, MessageSquareText, Monitor, MonitorUp, Moon, MousePointerClick, PanelLeftClose, PanelLeftOpen, Pencil, Plus, RefreshCw, Rows2, Search, Settings, Sparkles, Spotlight, Square, Sun, Thermometer, Trash2, Undo2, Wrench, X } from 'lucide-react'
 import { FolderOpen } from 'lucide-react'
 import PdfPane from './PdfPane'
 import ReleaseNotes from './ReleaseNotes'
@@ -23,7 +23,7 @@ import { downloadBlob } from './drawingCapture'
 import type { FileReference, Project, ProjectBridge, ProjectInput, ProjectIssue, ProjectSlot } from './drawingProjects'
 import { TOOL_DEFINITIONS } from './tools/registry.ts'
 import type { ToolId } from './tools/registry.ts'
-import { THEME_STYLES, applyDocumentTheme, getThemeStyleSwatch, normalizeHexColor, normalizeThemeMode, normalizeThemeStyle } from './themes.ts'
+import { DEFAULT_THEME_STYLE, THEME_STYLES, applyDocumentTheme, getThemeStyleSwatch, normalizeHexColor, normalizeThemeMode, normalizeThemeStyle } from './themes.ts'
 import type { ThemeMode, ThemeStyle } from './themes.ts'
 import packageInfo from '../package.json'
 import './App.css'
@@ -58,7 +58,7 @@ type AppSettings = {
 }
 const defaultSettings: AppSettings = {
   theme: 'light',
-  themeStyle: 'classic',
+  themeStyle: DEFAULT_THEME_STYLE,
   dimOpacity: 0.62,
   defaultDim: false,
   defaultTolerant: false,
@@ -363,7 +363,7 @@ function App() {
   documentsRef.current = documents; termsRef.current = terms; stateRef.current = { terms, dim, tolerant, searchAnnotations, settings }
 
   const resolvedTheme = settings.theme === 'system' ? (systemDark ? 'dark' : 'light') : settings.theme
-  useEffect(() => {
+  useLayoutEffect(() => {
     applyDocumentTheme(resolvedTheme, settings.themeStyle, systemAccent)
   }, [resolvedTheme, settings.themeStyle, systemAccent])
 
@@ -1680,7 +1680,7 @@ function App() {
         <button className="icon-button sidebar-toggle" title={sidebarCollapsed ? `展开搜索栏 (${modKeyLabel}+F)` : '收起搜索栏'} aria-label={sidebarCollapsed ? '展开搜索栏' : '收起搜索栏'} aria-pressed={!sidebarCollapsed} onClick={() => setSidebarCollapsed(value => !value)}>
           {sidebarCollapsed ? <PanelLeftOpen size={18} /> : <PanelLeftClose size={18} />}
         </button>
-        <div className="brand-badge"><PanelsTopLeft size={19} /></div>
+        <img className="brand-badge" src="./app-icon.png" alt="" draggable={false} />
         <div><h1>PDF 联动查看器</h1><span>Cross Probe · v{packageInfo.version}</span></div>
       </div>
       <div className="header-actions">
@@ -1759,7 +1759,6 @@ function App() {
         </div>
         <button className="command icon-command" title="偏好设置" aria-label="偏好设置" aria-expanded={settingsOpen} onClick={() => { setToolboxOpen(false); setSettingsOpen(true) }}><Settings size={16} /><span>设置</span></button>
         {['available', 'downloading', 'verifying', 'ready'].includes(updateStatus.phase) && <button className="command update-badge" onClick={() => setUpdateOpen(true)}><ArrowUpCircle size={16} />更新 v{updateStatus.version}</button>}
-        <span className="local-badge">仅本机</span>
       </div>
     </header>
     {connectionError && <div className="error" role="alert">{connectionError}</div>}
@@ -1962,7 +1961,7 @@ function App() {
                   <button key={styleDef.id} type="button" role="radio" aria-checked={active}
                     className={`style-card ${active ? 'is-active' : ''}`}
                     onClick={() => updateSettings({ themeStyle: styleDef.id })}>
-                    <span className="style-preview" aria-hidden="true" style={{
+                    <span className="style-preview" data-preview={styleDef.id} aria-hidden="true" style={{
                       '--preview-bg': swatch.bg,
                       '--preview-surface': swatch.surface,
                       '--preview-accent': swatch.accent,
@@ -2139,8 +2138,8 @@ function App() {
               <div className="guide-step">
                 <span className="guide-step-icon"><Sparkles size={16} /></span>
                 <div>
-                  <strong>设置内新增 7 套经典界面风格</strong>
-                  <p>右上角「设置 → 界面风格」可切换 Windows 11、macOS 极简、Material You、Catppuccin、Nord 极地、护眼暖纸等风格。</p>
+                  <strong>设置内可选 8 套界面风格</strong>
+                  <p>右上角「设置 → 界面风格」可切换初代 Material 1、经典工程、Material You 动态取色等风格。</p>
                 </div>
               </div>
             </div>
