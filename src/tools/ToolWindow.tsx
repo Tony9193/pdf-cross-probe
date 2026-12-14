@@ -19,6 +19,7 @@ import { TOOL_DEFINITIONS, getToolDefinition, isToolId } from './registry.ts'
 import type { ToolComponentProps, ToolId } from './registry.ts'
 import { DEFAULT_THEME_STYLE, applyDocumentTheme, normalizeHexColor, normalizeThemeMode, normalizeThemeStyle } from '../themes.ts'
 import type { ThemeMode, ThemeStyle } from '../themes.ts'
+import ToolPrintDialog from './ToolPrintDialog.tsx'
 import './ToolWindow.css'
 
 const BomCompareTool = lazy<ComponentType<ToolComponentProps>>(() => import('./BomCompareTool.tsx'))
@@ -88,6 +89,7 @@ export default function ToolWindow({ initialTool }: ToolWindowProps) {
   const [systemDark, setSystemDark] = useState(() => window.matchMedia('(prefers-color-scheme: dark)').matches)
   const [systemAccent, setSystemAccent] = useState<string | null>(null)
   const [launcherOpen, setLauncherOpen] = useState(false)
+  const [printOpen, setPrintOpen] = useState(false)
   const [probeToast, setProbeToast] = useState('')
   const launcherRef = useRef<HTMLDivElement>(null)
   const probeChannelRef = useRef<BroadcastChannel | null>(null)
@@ -161,6 +163,23 @@ export default function ToolWindow({ initialTool }: ToolWindowProps) {
   }, [targetSession])
 
   useEffect(() => () => window.clearTimeout(toastTimerRef.current), [])
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === 'p') {
+        event.preventDefault()
+        if (printOpen) return
+        setLauncherOpen(false)
+        if (window.pdfCrossProbeDesktop?.previewPrintPdf && window.pdfCrossProbeDesktop?.print) {
+          setPrintOpen(true)
+        } else {
+          window.print()
+        }
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [printOpen])
 
   useEffect(() => {
     if (!launcherOpen) return
@@ -374,6 +393,16 @@ export default function ToolWindow({ initialTool }: ToolWindowProps) {
           <ActiveToolComponent hasTargetSession={Boolean(targetSession)} onProbeRefs={handleProbeRefs} />
         </Suspense>
       </div>
+      {printOpen && window.pdfCrossProbeDesktop?.previewPrintPdf && window.pdfCrossProbeDesktop?.print && (
+        <ToolPrintDialog
+          title={activeDef.title}
+          defaultLandscape={activeTool === 'bom_compare' || activeTool === 'bom_check'}
+          onGetPrinters={window.pdfCrossProbeDesktop.getPrinters ? () => window.pdfCrossProbeDesktop!.getPrinters!() : undefined}
+          onPreviewPdf={opts => window.pdfCrossProbeDesktop!.previewPrintPdf!(opts)}
+          onPrintDesktop={opts => window.pdfCrossProbeDesktop!.print!(opts)}
+          onClose={() => setPrintOpen(false)}
+        />
+      )}
     </main>
   )
 }

@@ -144,7 +144,7 @@
     border-color: transparent;
   }
   & :is(.tool-panel, .term-result, .pane-header button, .search-command, .tool-btn-primary) { box-shadow: var(--shadow-sm); }
-  & :is(.pane-header button, .pane-toolbar button, .review-tabs button, .search-command, .tool-btn, .style-card, .theme-card, .setting-row, .setting-toggle) {
+  & :is(.pane-header button, .pane-toolbar button, .review-tabs button, .search-command, .tool-btn, .style-card, .theme-card, .print-range-option, .setting-row, .setting-toggle) {
     border-radius: 2px;
   }
   & .pane-header button { background: var(--surface); color: var(--accent); border-color: transparent; }

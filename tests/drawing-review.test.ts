@@ -8,6 +8,7 @@ import { decodeSidecar, inkPath, strokeHitsSegment } from '../src/ink.ts'
 import { emptyViewHistory, stepViewHistory } from '../src/reading.ts'
 import type { ViewSnapshot } from '../src/reading.ts'
 import { comparePixels, drawingReferences } from '../src/reviewDiff.ts'
+import { parsePageRange, resolvePrintLandscape } from '../src/printDrawing.ts'
 import { pixelSize } from '../src/reviewRaster.ts'
 import { DocumentSearchIndex } from '../src/search.ts'
 
@@ -113,3 +114,20 @@ test('removing a project persists only the remaining metadata and rejects stale 
     assert.equal(await readFile(pdf, 'utf8'), 'synthetic PDF')
   } finally { await rm(directory, { force: true, recursive: true }) }
 })
+
+test('parsePageRange normalizes punctuation, deduplicates in order and rejects out-of-range or reversed ranges', () => {
+  assert.deepEqual(parsePageRange(' 2，4～6, 4, 1 - 2 ', 8), { pages: [2, 4, 5, 6, 1] })
+  assert.deepEqual(parsePageRange('1', 1), { pages: [1] })
+  assert.match(parsePageRange('   ', 5).error ?? '', /请输入页码范围/)
+  assert.match(parsePageRange('0, 2', 5).error ?? '', /1～5/)
+  assert.match(parsePageRange('2-7', 5).error ?? '', /1～5/)
+  assert.match(parsePageRange('5-2', 6).error ?? '', /不能大于结束页/)
+  assert.match(parsePageRange('1,,3', 6).error ?? '', /格式无效/)
+  assert.match(parsePageRange('p1-p2', 6).error ?? '', /格式无效/)
+
+  assert.equal(resolvePrintLandscape('auto', { width: 1200, height: 800 }), true)
+  assert.equal(resolvePrintLandscape('auto', { width: 600, height: 900 }), false)
+  assert.equal(resolvePrintLandscape('landscape', { width: 600, height: 900 }), true)
+  assert.equal(resolvePrintLandscape('portrait', { width: 1200, height: 800 }), false)
+})
+

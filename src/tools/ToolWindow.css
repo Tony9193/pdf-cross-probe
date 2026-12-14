@@ -567,3 +567,325 @@
     padding: 14px 12px 32px;
   }
 }
+
+.tool-print-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  background: rgba(10, 18, 15, 0.48);
+  display: grid;
+  place-items: center;
+  padding: 16px;
+}
+
+.tool-print-modal {
+  width: min(100%, 860px);
+  max-height: calc(100dvh - 32px);
+  background: var(--surface);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  box-shadow: var(--shadow-lg);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.tool-print-header {
+  padding: 14px 18px;
+  border-bottom: 1px solid var(--border-subtle);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-shrink: 0;
+}
+
+.tool-print-header h2 {
+  font-size: 15px;
+  font-weight: 650;
+}
+
+.tool-print-header span {
+  display: block;
+  font-size: 11.5px;
+  color: var(--muted);
+  margin-top: 2px;
+}
+
+.tool-print-form {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.tool-print-grid {
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+  display: grid;
+  grid-template-columns: 300px minmax(0, 1fr);
+}
+
+.tool-print-controls {
+  padding: 14px 16px;
+  border-right: 1px solid var(--border-subtle);
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.tool-print-section {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.tool-print-section strong {
+  font-size: 12px;
+  font-weight: 650;
+}
+
+.tool-print-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.tool-print-link {
+  height: auto;
+  min-height: 0;
+  padding: 2px 6px;
+  font-size: 11.5px;
+  color: var(--muted);
+}
+
+.tool-print-link:hover:not(:disabled) {
+  color: var(--accent);
+}
+
+.tool-print-row {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.tool-print-row label {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.tool-print-preview {
+  padding: 12px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+  min-height: 0;
+}
+
+.tool-print-pager {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  font-size: 12px;
+  flex-shrink: 0;
+}
+
+.tool-print-pager select {
+  min-width: 170px;
+  max-width: 240px;
+}
+
+.tool-print-stage {
+  position: relative;
+  flex: 1;
+  min-height: 280px;
+  padding: 14px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--canvas-bg);
+  display: grid;
+  place-items: center;
+  overflow: hidden;
+}
+
+.tool-print-img {
+  max-width: 100%;
+  max-height: min(52dvh, 420px);
+  width: auto;
+  height: auto;
+  object-fit: contain;
+  background: #ffffff;
+  box-shadow: var(--shadow-md);
+  border-radius: 2px;
+  display: block;
+}
+
+.tool-print-img.is-bw {
+  filter: grayscale(1);
+}
+
+.tool-print-updating {
+  position: absolute;
+  right: 10px;
+  bottom: 10px;
+  font-size: 11px;
+  padding: 3px 8px;
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--muted);
+  border: 1px solid var(--border);
+}
+
+.tool-print-footer {
+  flex-shrink: 0;
+  padding: 10px 16px;
+  border-top: 1px solid var(--border-subtle);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  background: var(--surface);
+}
+
+@media print {
+  @page {
+    margin: 10mm;
+  }
+
+  html,
+  body,
+  :root,
+  :root[data-theme="dark"] {
+    height: auto !important;
+    min-height: 0 !important;
+    overflow: visible !important;
+    background: #ffffff !important;
+    color: #111827 !important;
+    --bg: #ffffff !important;
+    --surface: #ffffff !important;
+    --surface-subtle: #f8fafc !important;
+    --surface-elevated: #f1f5f9 !important;
+    --text: #111827 !important;
+    --muted: #4b5563 !important;
+    --border: #cbd5e1 !important;
+    --border-subtle: #e2e8f0 !important;
+    --hover-bg: transparent !important;
+    --shadow-sm: none !important;
+    --shadow-md: none !important;
+    --shadow-lg: none !important;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+
+  .tool-window-shell,
+  .tool-window-body {
+    display: block !important;
+    height: auto !important;
+    min-height: 0 !important;
+    max-height: none !important;
+    overflow: visible !important;
+  }
+
+  .tool-window-header {
+    position: static !important;
+    background: #ffffff !important;
+    color: #111827 !important;
+    border-bottom: 1.5px solid #cbd5e1 !important;
+    box-shadow: none !important;
+    padding: 4px 0 10px !important;
+    margin-bottom: 12px !important;
+  }
+
+  .tool-window-titles h1 {
+    color: #111827 !important;
+  }
+
+  .tool-window-titles span {
+    color: #4b5563 !important;
+  }
+
+  .tool-window-actions,
+  .toolbox-popover,
+  .tool-dropzone,
+  .no-print,
+  .tool-print-backdrop {
+    display: none !important;
+  }
+
+  :root[data-tool-print-bw="true"] .tool-window-shell {
+    filter: grayscale(1);
+  }
+
+  .tool-window-body {
+    padding: 0 !important;
+  }
+
+  .tool-page {
+    max-width: none !important;
+  }
+
+  .tool-panel,
+  .tool-stat-card {
+    box-shadow: none !important;
+    border-color: #cbd5e1 !important;
+    background: #ffffff !important;
+  }
+
+  .tool-stat-card,
+  .tool-banner {
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+
+  :root[data-theme="dark"] .tool-stat-card.is-ok .stat-value,
+  :root[data-theme="dark"] .tool-banner.is-ok,
+  :root[data-theme="dark"] .tool-tag.tag-ok {
+    color: #15803d !important;
+  }
+
+  :root[data-theme="dark"] .tool-stat-card.is-warn .stat-value,
+  :root[data-theme="dark"] .tool-banner.is-warn,
+  :root[data-theme="dark"] .tool-tag.tag-warn {
+    color: #b45309 !important;
+  }
+
+  :root[data-theme="dark"] .tool-stat-card.is-bad .stat-value,
+  :root[data-theme="dark"] .tool-banner.is-bad,
+  :root[data-theme="dark"] .tool-tag.tag-bad {
+    color: #b91c1c !important;
+  }
+
+  :root[data-theme="dark"] .tool-stat-card.is-purple .stat-value,
+  :root[data-theme="dark"] .tool-tag.tag-purple {
+    color: #6d28d9 !important;
+  }
+
+  .tool-table-wrap {
+    overflow: visible !important;
+  }
+
+  .tool-table thead {
+    display: table-header-group;
+  }
+
+  .tool-table thead th {
+    position: static !important;
+    background: #f1f5f9 !important;
+    color: #111827 !important;
+  }
+
+  .tool-table tr {
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+}

@@ -2093,16 +2093,30 @@ test('Smart PDF component annotations support toolbar mode, hover dwell settle, 
   // First-run onboarding guide modal lets user pick click-only mode, saves once, and does not reappear on reload.
   const guideTab = await context.newPage()
   try {
+    await guideTab.setViewportSize({ width: 1024, height: 640 })
     await guideTab.goto(`${url}?guide=1`)
     const guideDialog = guideTab.getByRole('dialog', { name: '新功能使用引导' })
     await guideDialog.waitFor()
     assert.equal(await guideTab.locator('.guide-spotlight-ring').count(), 1)
     assert.equal(await guideDialog.locator('.guide-arrow').count(), 1)
+    const [ringBox, dialogBox] = await Promise.all([
+      guideTab.locator('.guide-spotlight-ring').boundingBox(),
+      guideDialog.boundingBox(),
+    ])
+    assert.ok(ringBox && dialogBox && dialogBox.y >= ringBox.y + ringBox.height - 1, `Guide dialog must stay below spotlight ring on small screens (ring bottom ${ringBox?.y + ringBox?.height}, dialog top ${dialogBox?.y})`)
+    assert.ok((await guideDialog.textContent()).includes('第 1 / 6 步'))
     await guideDialog.getByRole('radio', { name: /仅点击元件弹出/ }).click()
+    await guideDialog.getByRole('button', { name: '下一步' }).click()
+    assert.ok((await guideDialog.textContent()).includes('第 2 / 6 步'))
+    assert.ok((await guideDialog.textContent()).includes('网络追踪'))
+    await guideDialog.getByRole('tab', { name: /第 6 步/ }).click()
+    assert.ok((await guideDialog.textContent()).includes('第 6 / 6 步'))
+    assert.ok((await guideDialog.textContent()).includes('离线工程小工具'))
     await guideDialog.getByRole('button', { name: '保存偏好并开始使用' }).click()
     assert.equal(await guideDialog.count(), 0)
     await guideTab.reload()
     assert.equal(await guideTab.getByRole('dialog', { name: '新功能使用引导' }).count(), 0, 'Guide must not reappear once saved')
+    await guideTab.setViewportSize({ width: 1280, height: 900 })
 
     // With hover preview disabled, lingering on hotspot > 550ms never opens preview, while click still pins.
     await upload(guideTab, 0, schBuffer, 'smart-schematic-clickonly.pdf')
@@ -2117,5 +2131,212 @@ test('Smart PDF component annotations support toolbar mode, hover dwell settle, 
     await guidePane.locator('.annot-card.is-pinned').waitFor()
   } finally {
     await guideTab.close()
+  }
+})
+
+test('Ctrl+P opens print preview with A/B switching, ink/highlight overlays, range validation and tool window print styles', { timeout: 60000 }, async () => {
+  await page.evaluate(() => {
+    window.__rawPrintCalls = 0
+    window.__printReady = null
+    window.__finishPrint = null
+    window.print = () => {
+      window.__rawPrintCalls++
+      window.__printReady = true
+    }
+  })
+
+  // Closing both documents ensures Ctrl+P intercepts default browser printing without opening an empty modal.
+  await page.getByRole('button', { name: '关闭文档 A' }).click()
+  await page.getByRole('button', { name: '关闭文档 B' }).click()
+  const printBtn = page.getByRole('button', { name: '打印', exact: true })
+  const penBtn = page.getByRole('button', { name: '临时画笔', exact: true })
+  assert.equal(await printBtn.isDisabled(), true)
+  const [printBtnBox, penBtnBox] = await Promise.all([printBtn.boundingBox(), penBtn.boundingBox()])
+  assert.ok(printBtnBox && penBtnBox && printBtnBox.x + printBtnBox.width <= penBtnBox.x + 1, 'Print button must appear to the left of the pen button')
+  await page.keyboard.press(`${modKey}+p`)
+  assert.equal(await page.getByRole('dialog', { name: '打印图纸' }).count(), 0)
+  assert.equal(await page.evaluate(() => window.__rawPrintCalls), 0)
+
+  // Load a 3-page landscape schematic in A and a 2-page portrait PCB in B.
+  const sch = await PDFDocument.create()
+  const schFont = await sch.embedFont(StandardFonts.Helvetica)
+  for (let i = 1; i <= 3; i++) {
+    const p = sch.addPage([840, 560])
+    p.drawText(`SCH_P${i} GND`, { x: 100, y: 420, size: 18, font: schFont })
+  }
+  const pcb = await PDFDocument.create()
+  const pcbFont = await pcb.embedFont(StandardFonts.Helvetica)
+  for (let i = 1; i <= 2; i++) {
+    const p = pcb.addPage([520, 760])
+    p.drawText(`PCB_P${i} GND`, { x: 90, y: 500, size: 18, font: pcbFont })
+  }
+  await upload(page, 0, Buffer.from(await sch.save()), 'revA-sch.pdf')
+  await upload(page, 1, Buffer.from(await pcb.save()), 'revA-pcb.pdf')
+  assert.equal(await printBtn.isDisabled(), false)
+  await printBtn.click()
+  const btnDialog = page.getByRole('dialog', { name: '打印图纸' })
+  await btnDialog.waitFor()
+  await btnDialog.getByRole('button', { name: '关闭打印' }).click()
+  await btnDialog.waitFor({ state: 'detached' })
+
+  await addTerm(page, 'GND')
+  await page.waitForFunction(() => document.querySelector('[data-position="0:GND"]')?.textContent === '1 / 3')
+
+  // Draw a thick red rectangle on A page 1, rotate A 90deg, and press Ctrl+P directly while in pen mode.
+  const paneA = page.locator('[data-slot="0"]')
+  await paneA.getByTitle('顺时针旋转 90°').click()
+  await page.waitForFunction(() => document.querySelector('[data-slot="0"]')?.getAttribute('data-rotation') === '90')
+  await page.getByRole('button', { name: '临时画笔', exact: true }).click()
+  await page.getByRole('combobox', { name: '批注形状' }).selectOption('rect')
+  await page.getByLabel('画笔粗细').selectOption('4')
+  const inkBox = await paneA.locator('.ink-layer').boundingBox()
+  await page.mouse.move(inkBox.x + 40, inkBox.y + 40)
+  await page.mouse.down()
+  await page.mouse.move(inkBox.x + 150, inkBox.y + 130)
+  await page.mouse.up()
+  await paneA.locator('.ink-layer [data-stroke]').waitFor()
+
+  await page.keyboard.press(`${modKey}+p`)
+  const dialog = page.getByRole('dialog', { name: '打印图纸' })
+  await dialog.waitFor()
+  assert.ok((await dialog.textContent()).includes('已旋转 90°'))
+
+  const previewImg = dialog.locator('.print-preview-img')
+  await previewImg.waitFor()
+  await page.waitForFunction(() => {
+    const img = document.querySelector('.print-modal .print-preview-img')
+    return img && img.complete && img.naturalHeight > img.naturalWidth
+  })
+
+  const countColorPixels = () => previewImg.evaluate(img => {
+    const canvas = document.createElement('canvas')
+    canvas.width = img.naturalWidth
+    canvas.height = img.naturalHeight
+    const ctx = canvas.getContext('2d')
+    ctx.drawImage(img, 0, 0)
+    const { data } = ctx.getImageData(0, 0, canvas.width, canvas.height)
+    let red = 0, tinted = 0, rightHalfTinted = 0
+    for (let i = 0; i < data.length; i += 4) {
+      const r = data[i], g = data[i + 1], b = data[i + 2]
+      if (r > 210 && g < 80 && b < 80) red++
+      if (Math.max(r, g, b) - Math.min(r, g, b) > 35) {
+        tinted++
+        const x = (i / 4) % canvas.width
+        if (x >= canvas.width / 2) rightHalfTinted++
+      }
+    }
+    return { red, tinted, rightHalfTinted, src: img.src }
+  })
+
+  const withInk = await countColorPixels()
+  assert.ok(withInk.red > 80, `Expected red ink pixels in preview, got ${withInk.red}`)
+
+  // Uncheck red-pen ink -> red stroke disappears; check search highlights -> highlight box tint appears.
+  const inkCheckbox = dialog.locator('label.setting-toggle').filter({ hasText: '包含红笔批注' }).locator('input[type="checkbox"]')
+  const hitCheckbox = dialog.locator('label.setting-toggle').filter({ hasText: '包含当前搜索高亮' }).locator('input[type="checkbox"]')
+  await inkCheckbox.uncheck()
+  await page.waitForFunction(prevSrc => {
+    const img = document.querySelector('.print-modal .print-preview-img')
+    return img && img.complete && img.naturalWidth > 0 && img.src !== prevSrc
+  }, withInk.src)
+  const withoutInk = await countColorPixels()
+  assert.equal(withoutInk.red, 0)
+
+  await hitCheckbox.check()
+  await page.waitForFunction(prevSrc => {
+    const img = document.querySelector('.print-modal .print-preview-img')
+    return img && img.complete && img.naturalWidth > 0 && img.src !== prevSrc
+  }, withoutInk.src)
+  const withHighlights = await countColorPixels()
+  assert.ok(withHighlights.tinted > withoutInk.tinted + 100, `Expected search highlight pixels in preview, got ${withHighlights.tinted} vs baseline ${withoutInk.tinted}`)
+  assert.ok(withHighlights.rightHalfTinted > withoutInk.rightHalfTinted + 100, `Expected rotated highlight box on the right half where rotated GND text sits, got ${withHighlights.rightHalfTinted}`)
+
+  // Validate multi-page preview navigation (all 3 pages: button, keyboard ArrowRight, and select jump).
+  await dialog.getByRole('radio', { name: /全部页面/ }).click()
+  const pageSelect = dialog.getByLabel('切换预览页')
+  await pageSelect.waitFor()
+  assert.equal(await pageSelect.locator('option').count(), 3)
+  assert.equal(await dialog.getByRole('button', { name: '预览上一页' }).isDisabled(), true)
+  await dialog.getByRole('button', { name: '预览下一页' }).click()
+  await dialog.locator('img[alt="第 2 页 打印预览"]').waitFor()
+  await page.keyboard.press('ArrowRight')
+  await dialog.locator('img[alt="第 3 页 打印预览"]').waitFor()
+  assert.equal(await dialog.getByRole('button', { name: '预览下一页' }).isDisabled(), true)
+  await pageSelect.selectOption('0')
+  await dialog.locator('img[alt="第 1 页 打印预览"]').waitFor()
+  await page.screenshot({ path: 'artifacts/print-preview-multipage.png' })
+
+  // Validate custom page range errors and valid multi-page submission.
+  await dialog.getByRole('radio', { name: /指定页码/ }).click()
+  const rangeInput = dialog.getByLabel('指定打印页码范围')
+  await rangeInput.fill('3-1')
+  await dialog.getByRole('alert').filter({ hasText: /不能大于结束页/ }).waitFor()
+  assert.equal(await dialog.getByRole('button', { name: /^打印/ }).isDisabled(), true)
+  await rangeInput.fill('1, 3')
+  assert.equal(await dialog.getByRole('button', { name: '打印（2 页）' }).isDisabled(), false)
+
+  // Switch to B and back to A before printing.
+  await dialog.getByRole('radio', { name: /revA-pcb\.pdf/ }).click()
+  assert.ok((await dialog.textContent()).includes('图纸 B · revA-pcb.pdf'))
+  await dialog.getByRole('radio', { name: /revA-sch\.pdf/ }).click()
+
+  await dialog.getByRole('button', { name: '打印（2 页）' }).click()
+  await page.waitForFunction(() => window.__printReady === true)
+  await page.emulateMedia({ media: 'print' })
+  try {
+    const stageState = await page.evaluate(() => {
+      const stage = document.querySelector('.print-stage')
+      const imgs = stage ? [...stage.querySelectorAll('.print-sheet img')] : []
+      return {
+        printMode: document.documentElement.dataset.printMode ?? null,
+        rootDisplay: getComputedStyle(document.getElementById('root')).display,
+        stageDisplay: stage ? getComputedStyle(stage).display : null,
+        sheetCount: imgs.length,
+        allDecoded: imgs.length === 2 && imgs.every(img => img.naturalWidth > 0 && img.naturalHeight > 0),
+      }
+    })
+    assert.deepEqual(stageState, {
+      printMode: 'drawing',
+      rootDisplay: 'none',
+      stageDisplay: 'block',
+      sheetCount: 2,
+      allDecoded: true,
+    })
+  } finally {
+    await page.emulateMedia({ media: 'screen' })
+    await page.evaluate(() => window.dispatchEvent(new Event('afterprint')))
+  }
+  await dialog.waitFor({ state: 'detached' })
+  assert.equal(await page.evaluate(() => document.documentElement.dataset.printMode ?? null), null)
+  assert.equal(await page.locator('.print-stage').count(), 0)
+
+  // Verify independent ToolWindow dark-mode -> light-contrast multi-page @media print rules & Ctrl+P trigger.
+  await page.getByRole('button', { name: '工程小工具', exact: true }).click()
+  const toolPopup = page.waitForEvent('popup')
+  await page.getByRole('dialog', { name: '选择工程小工具' }).getByRole('button', { name: /BOM 位号 \/ 用量体检工具/ }).click()
+  const toolPage = await toolPopup
+  try {
+    await toolPage.getByRole('heading', { name: 'BOM 位号 / 用量体检工具', exact: true }).waitFor()
+    await toolPage.getByRole('button', { name: /外观主题/ }).click()
+    assert.equal(await toolPage.evaluate(() => document.documentElement.dataset.theme), 'dark')
+    await toolPage.evaluate(() => {
+      window.__toolPrinted = 0
+      window.print = () => { window.__toolPrinted++ }
+    })
+    const bomCsv = Buffer.from('\uFEFF序号,料号,中文名称,规格,厂商料号,用量,位号\n1,PN-001,贴片电阻 0402,10K 1% 0402,RC0402FR-0710KL,2,R3501\n', 'utf8')
+    await toolPage.locator('input[type="file"]').setInputFiles({ name: 'print-bom.csv', mimeType: 'text/csv', buffer: bomCsv })
+    await toolPage.getByText('PN-001').waitFor()
+    await toolPage.emulateMedia({ media: 'print' })
+    const printStyles = await toolPage.evaluate(() => ({
+      bg: getComputedStyle(document.body).backgroundColor,
+      bodyOverflow: getComputedStyle(document.querySelector('.tool-window-body')).overflow,
+      actionsDisplay: getComputedStyle(document.querySelector('.tool-window-actions')).display,
+    }))
+    assert.deepEqual(printStyles, { bg: 'rgb(255, 255, 255)', bodyOverflow: 'visible', actionsDisplay: 'none' })
+    await toolPage.emulateMedia({ media: 'screen' })
+    await toolPage.keyboard.press(`${modKey}+p`)
+    await toolPage.waitForFunction(() => window.__toolPrinted === 1)
+  } finally {
+    await toolPage.close()
   }
 })

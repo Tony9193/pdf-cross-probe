@@ -1,5 +1,6 @@
 const { app, BrowserWindow, dialog, ipcMain, Menu, net, protocol, session, shell, systemPreferences } = require('electron')
-const { execFile } = require('node:child_process')
+const { execFile, spawn } = require('node:child_process')
+const fs = require('node:fs')
 const fsPromises = require('node:fs/promises')
 const os = require('node:os')
 const path = require('node:path')
@@ -32,6 +33,7 @@ let nextWorkspaceNumber = 1
 const mainWindows = new Map()
 const windowOwners = new Map()
 const toolWindows = new Map()
+const activePrintJobs = new Set()
 const toolSpecs = new Map([
   ['bom_compare', { title: 'BOM 双文件比对工具', width: 1260, height: 860 }],
   ['bom_check', { title: 'BOM 位号 / 用量体检工具', width: 1180, height: 840 }],
@@ -286,45 +288,153 @@ function linuxDesktopFilePath() {
   return path.join(dataHome, 'applications', 'pdf-cross-probe.desktop')
 }
 
+const win11ClassicMenuKey = 'HKCU\\Software\\Classes\\CLSID\\{86ca1aa0-34aa-4e8b-a509-50c905bae2a2}'
+
+function isWindows11Host() {
+  if (process.platform !== 'win32') return false
+  const build = Number(os.release().split('.')[2] ?? 0)
+  return Number.isFinite(build) && build >= 22000
+}
+
+async function queryRegValue(key, valueName = '') {
+  try {
+    const args = ['query', key]
+    if (valueName === '') args.push('/ve')
+    else args.push('/v', valueName)
+    const { stdout } = await execFileAsync('reg.exe', args, { windowsHide: true })
+    return { exists: true, stdout }
+  } catch {
+    return { exists: false, stdout: '' }
+  }
+}
+
 async function queryShellIntegration() {
   const platform = process.platform
   if (platform !== 'win32' && platform !== 'linux') {
-    return { supported: false, enabled: false, executablePath: process.execPath, platform }
+    return {
+      supported: false,
+      enabled: false,
+      contextMenu: false,
+      pdfAssociation: false,
+      win11ClassicMenu: false,
+      isWindows11: false,
+      executablePath: process.execPath,
+      platform,
+    }
   }
   if (process.env.PDF_CROSS_PROBE_MOCK_REGISTRY === '1') {
-    return { supported: true, enabled: globalThis.__mockShellEnabled === true, executablePath: process.execPath, platform }
+    const fallback = globalThis.__mockShellEnabled === true
+    const state = globalThis.__mockShellState ?? {
+      contextMenu: fallback,
+      pdfAssociation: fallback,
+      win11ClassicMenu: false,
+    }
+    const contextMenu = Boolean(state.contextMenu)
+    const pdfAssociation = Boolean(state.pdfAssociation)
+    return {
+      supported: true,
+      enabled: contextMenu || pdfAssociation,
+      contextMenu,
+      pdfAssociation,
+      win11ClassicMenu: Boolean(state.win11ClassicMenu),
+      isWindows11: platform === 'win32',
+      executablePath: process.execPath,
+      platform,
+    }
   }
   if (platform === 'linux') {
     try {
       const content = await fsPromises.readFile(linuxDesktopFilePath(), 'utf8')
       const enabled = content.includes(linuxDesktopExecPrefix())
-      return { supported: true, enabled, executablePath: process.execPath, platform }
+      const pdfAssociation = enabled && content.includes('MimeType=application/pdf;')
+      return {
+        supported: true,
+        enabled,
+        contextMenu: enabled,
+        pdfAssociation,
+        win11ClassicMenu: false,
+        isWindows11: false,
+        executablePath: process.execPath,
+        platform,
+      }
     } catch {
-      return { supported: true, enabled: false, executablePath: process.execPath, platform }
+      return {
+        supported: true,
+        enabled: false,
+        contextMenu: false,
+        pdfAssociation: false,
+        win11ClassicMenu: false,
+        isWindows11: false,
+        executablePath: process.execPath,
+        platform,
+      }
     }
   }
-  try {
-    const { stdout } = await execFileAsync('reg.exe', ['query', `HKCU\\Software\\Classes\\${progId}\\shell\\open\\command`, '/ve'], { windowsHide: true })
-    const enabled = stdout.toLowerCase().includes(launchCommandPrefix().toLowerCase())
-    return { supported: true, enabled, executablePath: process.execPath, platform }
-  } catch {
-    return { supported: true, enabled: false, executablePath: process.execPath, platform }
+  const expectedPrefix = launchCommandPrefix().toLowerCase()
+  const [menuQuery, assocQuery, openWithQuery, win11Query] = await Promise.all([
+    queryRegValue('HKCU\\Software\\Classes\\SystemFileAssociations\\.pdf\\shell\\PDFCrossProbe.Open\\command', ''),
+    queryRegValue(`HKCU\\Software\\Classes\\${progId}\\shell\\open\\command`, ''),
+    queryRegValue('HKCU\\Software\\Classes\\.pdf\\OpenWithProgids', progId),
+    queryRegValue(`${win11ClassicMenuKey}\\InprocServer32`, ''),
+  ])
+  const contextMenu = menuQuery.exists && menuQuery.stdout.toLowerCase().includes(expectedPrefix)
+  const pdfAssociation = assocQuery.exists && assocQuery.stdout.toLowerCase().includes(expectedPrefix) && openWithQuery.exists
+  return {
+    supported: true,
+    enabled: contextMenu || pdfAssociation,
+    contextMenu,
+    pdfAssociation,
+    win11ClassicMenu: win11Query.exists,
+    isWindows11: isWindows11Host(),
+    executablePath: process.execPath,
+    platform,
   }
 }
 
-async function updateShellIntegration(enabled) {
+function normalizeShellPatch(input) {
+  if (typeof input === 'boolean') {
+    return { contextMenu: input, pdfAssociation: input }
+  }
+  if (input && typeof input === 'object') {
+    return {
+      ...(typeof input.contextMenu === 'boolean' ? { contextMenu: input.contextMenu } : {}),
+      ...(typeof input.pdfAssociation === 'boolean' ? { pdfAssociation: input.pdfAssociation } : {}),
+      ...(typeof input.win11ClassicMenu === 'boolean' ? { win11ClassicMenu: input.win11ClassicMenu } : {}),
+    }
+  }
+  return { contextMenu: Boolean(input), pdfAssociation: Boolean(input) }
+}
+
+async function updateShellIntegration(input) {
   const platform = process.platform
   if (platform !== 'win32' && platform !== 'linux') {
-    return { supported: false, enabled: false, executablePath: process.execPath, platform }
+    return queryShellIntegration()
   }
+  const patch = normalizeShellPatch(input)
   if (process.env.PDF_CROSS_PROBE_MOCK_REGISTRY === '1') {
-    globalThis.__mockShellEnabled = Boolean(enabled)
-    return { supported: true, enabled: globalThis.__mockShellEnabled, executablePath: process.execPath, platform }
+    const fallback = globalThis.__mockShellEnabled === true
+    const current = globalThis.__mockShellState ?? {
+      contextMenu: fallback,
+      pdfAssociation: fallback,
+      win11ClassicMenu: false,
+    }
+    const next = {
+      contextMenu: typeof patch.contextMenu === 'boolean' ? patch.contextMenu : Boolean(current.contextMenu),
+      pdfAssociation: typeof patch.pdfAssociation === 'boolean' ? patch.pdfAssociation : Boolean(current.pdfAssociation),
+      win11ClassicMenu: typeof patch.win11ClassicMenu === 'boolean' ? patch.win11ClassicMenu : Boolean(current.win11ClassicMenu),
+    }
+    globalThis.__mockShellState = next
+    globalThis.__mockShellEnabled = Boolean(next.contextMenu || next.pdfAssociation)
+    return queryShellIntegration()
   }
+  const current = await queryShellIntegration()
+  const nextContextMenu = typeof patch.contextMenu === 'boolean' ? patch.contextMenu : current.contextMenu
+  const nextPdfAssociation = typeof patch.pdfAssociation === 'boolean' ? patch.pdfAssociation : current.pdfAssociation
+
   if (platform === 'linux') {
     const desktopFile = linuxDesktopFilePath()
     const appsDir = path.dirname(desktopFile)
-    if (enabled) {
+    if (nextContextMenu || nextPdfAssociation) {
       const execPrefix = linuxDesktopExecPrefix()
       const iconPath = app.isPackaged ? path.join(path.dirname(process.execPath), 'app-icon.png') : windowIcon
       const entry = [
@@ -339,7 +449,7 @@ async function updateShellIntegration(enabled) {
         `Icon=${iconPath.replaceAll('\\', '\\\\').replaceAll('\n', '\\n').replaceAll('\r', '\\r')}`,
         'Terminal=false',
         'Categories=Development;Engineering;Viewer;',
-        'MimeType=application/pdf;',
+        ...(nextPdfAssociation ? ['MimeType=application/pdf;'] : []),
         'Actions=OpenA;OpenB;',
         '',
         '[Desktop Action OpenA]',
@@ -361,6 +471,7 @@ async function updateShellIntegration(enabled) {
     await execFileAsync('update-desktop-database', [appsDir]).catch(() => {})
     return queryShellIntegration()
   }
+
   const cmdPrefix = launchCommandPrefix()
   const exeName = path.basename(process.execPath)
   const addKey = (key, valueName, type, data) => {
@@ -371,35 +482,83 @@ async function updateShellIntegration(enabled) {
     return execFileAsync('reg.exe', args, { windowsHide: true })
   }
   const removeKey = key => execFileAsync('reg.exe', ['delete', key, '/f'], { windowsHide: true }).catch(() => {})
-  if (enabled) {
+  const removeValue = (key, valueName) => {
+    const args = ['delete', key]
+    if (valueName === '') args.push('/ve')
+    else args.push('/v', valueName)
+    args.push('/f')
+    return execFileAsync('reg.exe', args, { windowsHide: true }).catch(() => {})
+  }
+
+  const menus = [
+    ['PDFCrossProbe.Open', '用 PDF 联动查看器打开', `${cmdPrefix} "%1"`],
+    ['PDFCrossProbe.OpenA', '用 PDF 联动查看器作为 A 图打开', `${cmdPrefix} --slot=0 "%1"`],
+    ['PDFCrossProbe.OpenB', '用 PDF 联动查看器作为 B 图打开', `${cmdPrefix} --slot=1 "%1"`],
+  ]
+
+  if (nextContextMenu) {
+    for (const [keyName, title, command] of menus) {
+      const base = `HKCU\\Software\\Classes\\SystemFileAssociations\\.pdf\\shell\\${keyName}`
+      await addKey(base, '', 'REG_SZ', title)
+      await addKey(base, 'Icon', 'REG_SZ', `"${process.execPath}",0`)
+      await addKey(base, 'Position', 'REG_SZ', 'Top')
+      await addKey(`${base}\\command`, '', 'REG_SZ', command)
+    }
+  } else {
+    for (const [keyName] of menus) {
+      await removeKey(`HKCU\\Software\\Classes\\SystemFileAssociations\\.pdf\\shell\\${keyName}`)
+    }
+    await removeKey(`HKCU\\Software\\Classes\\${progId}\\shell\\OpenA`)
+    await removeKey(`HKCU\\Software\\Classes\\${progId}\\shell\\OpenB`)
+  }
+
+  if (nextPdfAssociation) {
     await addKey(`HKCU\\Software\\Classes\\${progId}`, '', 'REG_SZ', 'PDF 联动查看器文档')
     await addKey(`HKCU\\Software\\Classes\\${progId}`, 'FriendlyTypeName', 'REG_SZ', 'PDF 联动查看器')
     await addKey(`HKCU\\Software\\Classes\\${progId}\\DefaultIcon`, '', 'REG_SZ', `"${process.execPath}",0`)
     await addKey(`HKCU\\Software\\Classes\\${progId}\\shell\\open`, '', 'REG_SZ', '用 PDF 联动查看器打开')
     await addKey(`HKCU\\Software\\Classes\\${progId}\\shell\\open\\command`, '', 'REG_SZ', `${cmdPrefix} "%1"`)
+    if (nextContextMenu) {
+      await addKey(`HKCU\\Software\\Classes\\${progId}\\shell\\OpenA`, '', 'REG_SZ', '作为 A 图打开')
+      await addKey(`HKCU\\Software\\Classes\\${progId}\\shell\\OpenA`, 'Icon', 'REG_SZ', `"${process.execPath}",0`)
+      await addKey(`HKCU\\Software\\Classes\\${progId}\\shell\\OpenA\\command`, '', 'REG_SZ', `${cmdPrefix} --slot=0 "%1"`)
+      await addKey(`HKCU\\Software\\Classes\\${progId}\\shell\\OpenB`, '', 'REG_SZ', '作为 B 图打开')
+      await addKey(`HKCU\\Software\\Classes\\${progId}\\shell\\OpenB`, 'Icon', 'REG_SZ', `"${process.execPath}",0`)
+      await addKey(`HKCU\\Software\\Classes\\${progId}\\shell\\OpenB\\command`, '', 'REG_SZ', `${cmdPrefix} --slot=1 "%1"`)
+    }
     await addKey(`HKCU\\Software\\Classes\\Applications\\${exeName}`, 'FriendlyAppName', 'REG_SZ', 'PDF 联动查看器 (PDF Cross Probe)')
+    await addKey(`HKCU\\Software\\Classes\\Applications\\${exeName}\\DefaultIcon`, '', 'REG_SZ', `"${process.execPath}",0`)
     await addKey(`HKCU\\Software\\Classes\\Applications\\${exeName}\\SupportedTypes`, '.pdf', 'REG_SZ', '')
     await addKey(`HKCU\\Software\\Classes\\Applications\\${exeName}\\shell\\open\\command`, '', 'REG_SZ', `${cmdPrefix} "%1"`)
     await addKey('HKCU\\Software\\Classes\\.pdf\\OpenWithProgids', progId, 'REG_NONE', '')
-    const menus = [
-      ['PDFCrossProbe.Open', '用 PDF 联动查看器打开', `${cmdPrefix} "%1"`],
-      ['PDFCrossProbe.OpenA', '用 PDF 联动查看器作为 A 图打开', `${cmdPrefix} --slot=0 "%1"`],
-      ['PDFCrossProbe.OpenB', '用 PDF 联动查看器作为 B 图打开', `${cmdPrefix} --slot=1 "%1"`],
-    ]
-    for (const [keyName, title, command] of menus) {
-      const base = `HKCU\\Software\\Classes\\SystemFileAssociations\\.pdf\\shell\\${keyName}`
-      await addKey(base, '', 'REG_SZ', title)
-      await addKey(base, 'Icon', 'REG_SZ', `"${process.execPath}",0`)
-      await addKey(`${base}\\command`, '', 'REG_SZ', command)
+    await addKey('HKCU\\Software\\PDFCrossProbe\\Capabilities', 'ApplicationName', 'REG_SZ', 'PDF 联动查看器 (PDF Cross Probe)')
+    await addKey('HKCU\\Software\\PDFCrossProbe\\Capabilities', 'ApplicationDescription', 'REG_SZ', '离线双栏原理图与 PCB 位号联动查看器')
+    await addKey('HKCU\\Software\\PDFCrossProbe\\Capabilities\\FileAssociations', '.pdf', 'REG_SZ', progId)
+    await addKey('HKCU\\Software\\RegisteredApplications', 'PDFCrossProbe', 'REG_SZ', 'Software\\PDFCrossProbe\\Capabilities')
+    const dotPdfDefault = await queryRegValue('HKCU\\Software\\Classes\\.pdf', '')
+    if (!dotPdfDefault.exists) {
+      await addKey('HKCU\\Software\\Classes\\.pdf', '', 'REG_SZ', progId)
     }
   } else {
     await removeKey(`HKCU\\Software\\Classes\\${progId}`)
     await removeKey(`HKCU\\Software\\Classes\\Applications\\${exeName}`)
-    await execFileAsync('reg.exe', ['delete', 'HKCU\\Software\\Classes\\.pdf\\OpenWithProgids', '/v', progId, '/f'], { windowsHide: true }).catch(() => {})
-    for (const keyName of ['PDFCrossProbe.Open', 'PDFCrossProbe.OpenA', 'PDFCrossProbe.OpenB']) {
-      await removeKey(`HKCU\\Software\\Classes\\SystemFileAssociations\\.pdf\\shell\\${keyName}`)
+    await removeKey('HKCU\\Software\\PDFCrossProbe')
+    await removeValue('HKCU\\Software\\RegisteredApplications', 'PDFCrossProbe')
+    await removeValue('HKCU\\Software\\Classes\\.pdf\\OpenWithProgids', progId)
+    const dotPdfDefault = await queryRegValue('HKCU\\Software\\Classes\\.pdf', '')
+    if (dotPdfDefault.exists && dotPdfDefault.stdout.includes(progId)) {
+      await removeValue('HKCU\\Software\\Classes\\.pdf', '')
     }
   }
+
+  if (typeof patch.win11ClassicMenu === 'boolean') {
+    if (patch.win11ClassicMenu) {
+      await addKey(`${win11ClassicMenuKey}\\InprocServer32`, '', 'REG_SZ', '')
+    } else {
+      await removeKey(win11ClassicMenuKey)
+    }
+  }
+
   return queryShellIntegration()
 }
 
@@ -804,7 +963,30 @@ handleViewerIPC('desktop:cache-budget', async () => {
   }
   return cachePixels === null ? null : Math.floor(cachePixels / Math.max(1, windowOwners.size))
 })
-handleViewerIPC('desktop:set-shell-integration', (_owner, _event, enabled) => updateShellIntegration(enabled === true))
+handleViewerIPC('desktop:set-shell-integration', (_owner, _event, value) => updateShellIntegration(value))
+handleViewerIPC('desktop:open-default-apps', async () => {
+  if (process.env.PDF_CROSS_PROBE_MOCK_REGISTRY === '1') {
+    globalThis.__mockDefaultAppsOpened = (globalThis.__mockDefaultAppsOpened ?? 0) + 1
+    return { ok: true }
+  }
+  if (process.platform !== 'win32') return { ok: false }
+  await shell.openExternal('ms-settings:defaultapps')
+  return { ok: true }
+})
+handleViewerIPC('desktop:restart-explorer', async () => {
+  if (process.env.PDF_CROSS_PROBE_MOCK_REGISTRY === '1') {
+    globalThis.__mockExplorerRestarted = (globalThis.__mockExplorerRestarted ?? 0) + 1
+    return { ok: true }
+  }
+  if (process.platform !== 'win32') return { ok: false }
+  await execFileAsync('powershell.exe', [
+    '-NoProfile',
+    '-NonInteractive',
+    '-Command',
+    '$procs = @(Get-Process explorer -ErrorAction SilentlyContinue); foreach ($p in $procs) { Stop-Process -Id $p.Id -Force }; Start-Sleep -Milliseconds 400; if (-not (Get-Process explorer -ErrorAction SilentlyContinue)) { Start-Process explorer.exe }',
+  ], { windowsHide: true, timeout: 15000 })
+  return { ok: true }
+})
 handleViewerIPC('desktop:new-window', () => { createMainWindow() })
 handleViewerIPC('desktop:update-status', () => updater.getStatus())
 handleViewerIPC('desktop:update-check', (_owner, _event, manual) => {
@@ -896,6 +1078,252 @@ function readSystemAccentColor() {
 ipcMain.handle('desktop:accent-color', event => {
   verifyViewerOrToolSender(event)
   return readSystemAccentColor()
+})
+const validPrintPageSizes = new Set(['A4', 'A3', 'Letter', 'Legal'])
+const builtinVirtualPdfPattern = /^(?:Microsoft Print to PDF|Microsoft XPS Document Writer)$/i
+const silentPrintTimeoutMs = 20000
+const printTempDir = path.join(os.tmpdir(), 'pdf-cross-probe-print')
+
+function findSystemBrowserExecutable() {
+  if (process.platform === 'win32') {
+    const roots = [
+      process.env['PROGRAMFILES(X86)'],
+      process.env.PROGRAMFILES,
+      process.env.LOCALAPPDATA,
+    ].filter(Boolean)
+    const relCandidates = [
+      'Microsoft\\Edge\\Application\\msedge.exe',
+      'Google\\Chrome\\Application\\chrome.exe',
+    ]
+    for (const rel of relCandidates) {
+      for (const root of roots) {
+        const candidate = path.join(root, rel)
+        if (fs.existsSync(candidate)) return candidate
+      }
+    }
+    return null
+  }
+  return null
+}
+
+async function openPdfInSystemBrowser(filePath) {
+  if (process.platform === 'win32') {
+    const browserExe = findSystemBrowserExecutable()
+    if (browserExe) {
+      const child = spawn(browserExe, [filePath], { detached: true, stdio: 'ignore', windowsHide: false })
+      child.unref()
+      return { ok: true, browser: path.basename(browserExe) }
+    }
+    // Avoid shell.openPath if PDF Cross Probe itself might be the default PDF handler; fall back to msedge URI launch.
+    const child = spawn('cmd.exe', ['/c', 'start', '', 'msedge', filePath], { detached: true, stdio: 'ignore', windowsHide: true })
+    child.unref()
+    return { ok: true, browser: 'msedge' }
+  }
+  if (process.platform === 'darwin') {
+    const child = spawn('open', ['-a', 'Preview', filePath], { detached: true, stdio: 'ignore' })
+    child.unref()
+    return { ok: true, browser: 'Preview' }
+  }
+  const child = spawn('xdg-open', [filePath], { detached: true, stdio: 'ignore' })
+  child.unref()
+  return { ok: true, browser: 'xdg-open' }
+}
+
+async function listAvailablePrinters(contents) {
+  if (process.env.PDF_CROSS_PROBE_MOCK_REGISTRY === '1' && Array.isArray(globalThis.__mockPrinters)) {
+    return globalThis.__mockPrinters
+  }
+  if (contents.isDestroyed() || typeof contents.getPrintersAsync !== 'function') return []
+  try {
+    const raw = await contents.getPrintersAsync()
+    return raw
+      .filter(item => item && typeof item.name === 'string' && item.name.trim() && !builtinVirtualPdfPattern.test(item.name.trim()))
+      .map(item => ({
+        name: item.name,
+        displayName: typeof item.displayName === 'string' && item.displayName.trim() ? item.displayName.trim() : item.name,
+        isDefault: Boolean(item.isDefault),
+      }))
+  } catch {
+    return []
+  }
+}
+
+function sanitizePdfFilename(rawName) {
+  const base = typeof rawName === 'string' ? rawName.trim().replace(/\.pdf$/i, '') : ''
+  const cleaned = base.replace(/[<>:"/\\|?*\u0000-\u001f]+/g, '_').replace(/[. ]+$/g, '').slice(0, 120)
+  return `${cleaned || 'print-output'}.pdf`
+}
+
+function normalizePdfPageRanges(rawRanges) {
+  if (typeof rawRanges !== 'string') return ''
+  const cleaned = rawRanges.replace(/[，、；;]/g, ',').replace(/[～~—–−]/g, '-').trim()
+  return /^[0-9,\-\s]{1,200}$/.test(cleaned) ? cleaned : ''
+}
+
+function toElectronPrintRanges(pages) {
+  if (!Array.isArray(pages) || !pages.length) return undefined
+  const valid = pages.filter(n => typeof n === 'number' && Number.isInteger(n) && n >= 1)
+  if (!valid.length) return undefined
+  const ranges = []
+  for (const page of valid) {
+    const prev = ranges.at(-1)
+    if (prev && prev.to + 1 === page - 1) prev.to = page - 1
+    else ranges.push({ from: page - 1, to: page - 1 })
+  }
+  return ranges
+}
+
+ipcMain.handle('desktop:get-printers', event => {
+  verifyViewerOrToolSender(event)
+  return listAvailablePrinters(event.sender)
+})
+
+ipcMain.handle('desktop:print-preview-pdf', async (event, rawOptions) => {
+  verifyViewerOrToolSender(event)
+  const contents = event.sender
+  if (contents.isDestroyed()) throw new Error('窗口已关闭')
+  const opts = rawOptions && typeof rawOptions === 'object' ? rawOptions : {}
+  const landscape = Boolean(opts.landscape === true)
+  const pageSize = validPrintPageSizes.has(opts.pageSize) ? opts.pageSize : 'A4'
+  const buf = await contents.printToPDF({ printBackground: true, landscape, pageSize })
+  return new Uint8Array(buf)
+})
+
+ipcMain.handle('desktop:print', async (event, rawOptions) => {
+  verifyViewerOrToolSender(event)
+  const contents = event.sender
+  if (contents.isDestroyed()) return { ok: false, error: '窗口已关闭' }
+  const id = contents.id
+  if (activePrintJobs.has(id)) return { ok: false, error: '当前窗口已有打印任务正在进行' }
+
+  const opts = rawOptions && typeof rawOptions === 'object' ? rawOptions : {}
+  const mode = opts.mode === 'browser-print' || opts.mode === 'save-pdf' || opts.mode === 'printer' || opts.mode === 'system-dialog'
+    ? opts.mode
+    : 'system-dialog'
+  const landscape = Boolean(opts.landscape === true)
+  const requestedPageSize = validPrintPageSizes.has(opts.pageSize) ? opts.pageSize : null
+  const pdfPageSize = requestedPageSize ?? 'A4'
+  const color = opts.color !== false
+  const copies = Math.max(1, Math.min(99, Math.trunc(Number(opts.copies) || 1)))
+  const pageRangesText = normalizePdfPageRanges(opts.pageRangesText)
+  const pageNumbers = Array.isArray(opts.pageNumbers) ? opts.pageNumbers : undefined
+
+  activePrintJobs.add(id)
+  try {
+    if (mode === 'browser-print') {
+      const pdfBuffer = await contents.printToPDF({
+        printBackground: true,
+        landscape,
+        pageSize: pdfPageSize,
+        margins: { top: 0.2, bottom: 0.2, left: 0.2, right: 0.2 },
+        ...(pageRangesText ? { pageRanges: pageRangesText } : {}),
+      })
+      if (contents.isDestroyed()) return { ok: false, cancelled: true }
+      await fsPromises.mkdir(printTempDir, { recursive: true })
+      const filename = `${Date.now()}-${sanitizePdfFilename(opts.suggestedName)}`
+      const targetPath = (process.env.PDF_CROSS_PROBE_MOCK_REGISTRY === '1' && typeof globalThis.__mockBrowserPrintPath === 'string' && globalThis.__mockBrowserPrintPath)
+        ? globalThis.__mockBrowserPrintPath
+        : path.join(printTempDir, filename)
+      await fsPromises.writeFile(targetPath, pdfBuffer)
+      if (process.env.PDF_CROSS_PROBE_MOCK_REGISTRY === '1' && globalThis.__mockBrowserPrintPath) {
+        return { ok: true, savedPath: targetPath }
+      }
+      await openPdfInSystemBrowser(targetPath)
+      return { ok: true, savedPath: targetPath }
+    }
+
+    if (mode === 'save-pdf') {
+      const parentWin = BrowserWindow.fromWebContents(contents)
+      const defaultPath = sanitizePdfFilename(opts.suggestedName)
+      let filePath = ''
+      if (process.env.PDF_CROSS_PROBE_MOCK_REGISTRY === '1' && typeof globalThis.__mockSavePdfPath === 'string' && globalThis.__mockSavePdfPath) {
+        filePath = globalThis.__mockSavePdfPath
+      } else {
+        const picked = await dialog.showSaveDialog(parentWin ?? undefined, {
+          title: '保存打印 PDF',
+          defaultPath,
+          filters: [{ name: 'PDF 文档', extensions: ['pdf'] }],
+        })
+        if (picked.canceled || !picked.filePath) return { ok: false, cancelled: true }
+        filePath = picked.filePath
+      }
+      if (contents.isDestroyed()) return { ok: false, cancelled: true }
+      const pdfBuffer = await contents.printToPDF({
+        printBackground: true,
+        landscape,
+        pageSize: pdfPageSize,
+        margins: { top: 0.2, bottom: 0.2, left: 0.2, right: 0.2 },
+        ...(pageRangesText ? { pageRanges: pageRangesText } : {}),
+      })
+      await fsPromises.writeFile(filePath, pdfBuffer)
+      return { ok: true, savedPath: filePath }
+    }
+
+    let deviceName = ''
+    let silent = false
+    if (mode === 'printer') {
+      const requestedDevice = typeof opts.deviceName === 'string' ? opts.deviceName.trim() : ''
+      const available = await listAvailablePrinters(contents)
+      const matched = available.find(item => item.name === requestedDevice)
+      if (!matched) return { ok: false, error: '未找到所选打印机，请重新选择或改用另存为 PDF' }
+      deviceName = matched.name
+      silent = true
+    }
+
+    const printRanges = toElectronPrintRanges(pageNumbers)
+    const printOptions = {
+      silent,
+      ...(deviceName ? { deviceName } : {}),
+      printBackground: true,
+      landscape,
+      color,
+      copies,
+      margins: { marginType: 'default' },
+      ...(requestedPageSize ? { pageSize: requestedPageSize } : { usePrinterDefaultPageSize: true }),
+      ...(printRanges ? { pageRanges: printRanges } : {}),
+    }
+    return await new Promise(resolve => {
+      let settled = false
+      let timer = null
+      const finish = result => {
+        if (settled) return
+        settled = true
+        if (timer) clearTimeout(timer)
+        contents.removeListener('destroyed', onDestroyed)
+        resolve(result)
+      }
+      const onDestroyed = () => finish({ ok: false, cancelled: true })
+      contents.once('destroyed', onDestroyed)
+      if (silent) {
+        timer = setTimeout(() => {
+          finish({
+            ok: false,
+            error: '打印机长时间未响应（可能处于离线、需要刷卡/认证弹窗，或该驱动不支持后台直打）。请改用「另存为 PDF」或点击左下角「调用系统打印窗口…」。',
+          })
+        }, silentPrintTimeoutMs)
+      }
+      try {
+        contents.print(printOptions, (success, failureReason) => {
+          if (success) {
+            finish({ ok: true })
+            return
+          }
+          const reason = typeof failureReason === 'string' ? failureReason : ''
+          if (/cancel/i.test(reason)) {
+            finish({ ok: false, cancelled: true })
+            return
+          }
+          finish({ ok: false, error: reason || '无法完成打印，请检查打印机状态，或改用「另存为 PDF」/「调用系统打印窗口…」' })
+        })
+      } catch (error) {
+        finish({ ok: false, error: error instanceof Error && error.message ? error.message : '无法调起打印服务' })
+      }
+    })
+  } catch (error) {
+    return { ok: false, error: error instanceof Error && error.message ? error.message : '打印或导出 PDF 失败' }
+  } finally {
+    activePrintJobs.delete(id)
+  }
 })
 function broadcastAccentColor(hintColor) {
   const normalized = normalizeSystemAccentHex(hintColor) ?? readSystemAccentColor()

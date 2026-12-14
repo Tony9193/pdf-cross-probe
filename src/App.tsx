@@ -1,14 +1,17 @@
 import { Fragment, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { PasswordResponses } from 'pdfjs-dist'
 import type { PDFDocumentLoadingTask } from 'pdfjs-dist'
-import { Activity, ArrowLeftRight, ArrowUpCircle, Calculator, Check, ChevronLeft, ChevronRight, ClipboardCheck, Columns2, Cpu, Download, Eraser, ExternalLink, FileDiff, MessageSquareText, Monitor, MonitorUp, Moon, MousePointerClick, PanelLeftClose, PanelLeftOpen, Pencil, Plus, RefreshCw, Rows2, Search, Settings, Sparkles, Spotlight, Square, Sun, Thermometer, Trash2, Undo2, Wrench, X } from 'lucide-react'
+import { Activity, ArrowLeftRight, ArrowUpCircle, Calculator, Check, ChevronLeft, ChevronRight, ClipboardCheck, Columns2, Cpu, Download, Eraser, ExternalLink, FileDiff, Monitor, MonitorUp, Moon, PanelLeftClose, PanelLeftOpen, Pencil, Plus, Printer, RefreshCw, Rows2, Search, Settings, Sparkles, Spotlight, Square, Sun, Thermometer, Trash2, Undo2, Wrench, X } from 'lucide-react'
 import { FolderOpen } from 'lucide-react'
 import PdfPane from './PdfPane'
+import OnboardingGuide from './OnboardingGuide'
+import PrintDialog from './PrintDialog'
+import type { DesktopPrintRequest, DesktopPrintResult, PrinterDeviceInfo, PrintPaperSize } from './PrintDialog'
 import ReleaseNotes from './ReleaseNotes'
 import type { ReleasePageTarget } from './releaseNotesParser'
 import { decodeSidecar, decodeStrokes, editInk, emptyInk, maxSidecarBytes, storedStrokes } from './ink'
 import type { InkAction, InkState, InkTool } from './ink'
-import type { ColoredMatch, Navigation, PasswordPrompt, TextSelection } from './PdfPane'
+import type { ColoredMatch, Navigation, PanePrintContext, PanePrintHandle, PasswordPrompt, TextSelection } from './PdfPane'
 import { createPdfTask, getPageAnnotations, indexPage } from './pdf'
 import type { DocumentSession, PageIndex } from './pdf'
 import type { AnnotationSearchEntry } from './annotations'
@@ -142,6 +145,21 @@ type ExternalReplaceConfirm = {
   expectedSlotIds: string[]
   replaced: { slotLabel: 'A' | 'B'; oldName: string; newName: string }[]
 }
+type ShellIntegrationPatch = boolean | {
+  contextMenu?: boolean
+  pdfAssociation?: boolean
+  win11ClassicMenu?: boolean
+}
+type ShellIntegrationStatus = {
+  supported: boolean
+  enabled: boolean
+  contextMenu?: boolean
+  pdfAssociation?: boolean
+  win11ClassicMenu?: boolean
+  isWindows11?: boolean
+  executablePath: string
+  platform?: string
+}
 type UpdateStatus = { phase: string; currentVersion: string; version?: string; notes?: string; message?: string;
   progress?: number; received?: number; total?: number; releasePage?: string }
 type DesktopBridge = ProjectBridge & {
@@ -162,10 +180,15 @@ type DesktopBridge = ProjectBridge & {
   getExternalOpenRequest: () => Promise<ExternalOpenRequest | null>
   resolveExternalOpen: (decision: ExternalOpenDecision) => Promise<ExternalOpenResult>
   onExternalOpenRequest: (callback: (request: ExternalOpenRequest | null) => void) => () => void
-  getShellStatus: () => Promise<{ supported: boolean; enabled: boolean; executablePath: string; platform?: string }>
-  setShellIntegration: (enabled: boolean) => Promise<{ supported: boolean; enabled: boolean; executablePath: string; platform?: string }>
+  getShellStatus: () => Promise<ShellIntegrationStatus>
+  setShellIntegration: (value: ShellIntegrationPatch) => Promise<ShellIntegrationStatus>
+  openDefaultApps?: () => Promise<{ ok: boolean }>
+  restartExplorer?: () => Promise<{ ok: boolean }>
   openToolWindow?: (toolId: string) => Promise<{ ok: boolean } | void>
   focusSession?: (sessionId?: string) => Promise<{ ok: boolean }>
+  getPrinters?: () => Promise<PrinterDeviceInfo[]>
+  previewPrintPdf?: (options?: { landscape?: boolean; pageSize?: PrintPaperSize }) => Promise<Uint8Array>
+  print?: (options?: DesktopPrintRequest) => Promise<DesktopPrintResult>
   getAccentColor?: () => Promise<string | null>
   onAccentColorChange?: (callback: (color: string) => void) => () => void
   isAutomatedTest?: boolean
@@ -237,17 +260,17 @@ function App() {
     return !settings.guideCompleted && !navigator.webdriver && !window.pdfCrossProbeDesktop?.isAutomatedTest
   })
   const [guideHoverChoice, setGuideHoverChoice] = useState(() => settings.annotationHoverPreview)
-  const [guideRect, setGuideRect] = useState<{ left: number; top: number; width: number; height: number } | null>(null)
   const [toolboxOpen, setToolboxOpen] = useState(false)
   const toolboxMenuRef = useRef<HTMLDivElement>(null)
   const sessionIdRef = useRef('')
   const [updateOpen, setUpdateOpen] = useState(false)
   const [updateStatus, setUpdateStatus] = useState<UpdateStatus>({ phase: 'idle', currentVersion: packageInfo.version })
-  const [shellStatus, setShellStatus] = useState<{ supported: boolean; enabled: boolean; executablePath: string; platform?: string } | null>(null)
+  const [shellStatus, setShellStatus] = useState<ShellIntegrationStatus | null>(null)
   const isApplePlatform = useMemo(() => /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent), [])
   const modKeyLabel = isApplePlatform ? '⌘' : 'Ctrl'
   const [shellBusy, setShellBusy] = useState(false)
   const [shellError, setShellError] = useState('')
+  const [explorerRestartPending, setExplorerRestartPending] = useState(false)
   const [externalRequest, setExternalRequest] = useState<ExternalOpenRequest | null>(null)
   const [externalConfirm, setExternalConfirm] = useState<ExternalReplaceConfirm | null>(null)
   const [externalNotice, setExternalNotice] = useState('')
@@ -273,6 +296,14 @@ function App() {
   const [reviewTab, setReviewTab] = useState<ReviewTab>('search')
   const [netTerms, setNetTerms] = useState(['', ''])
   const [compareOpen, setCompareOpen] = useState(false)
+  const panePrintRef0 = useRef<PanePrintHandle | null>(null)
+  const panePrintRef1 = useRef<PanePrintHandle | null>(null)
+  const panePrintRefs = [panePrintRef0, panePrintRef1] as const
+  const [printSession, setPrintSession] = useState<{
+    availableSlots: (0 | 1)[]
+    initialSlot: 0 | 1
+    contexts: [PanePrintContext, PanePrintContext]
+  } | null>(null)
   const sidecarInput = useRef<HTMLInputElement>(null)
   const sidecarSlot = useRef(0)
   const projectRef = useRef<Project | null>(null)
@@ -405,20 +436,6 @@ function App() {
       window.removeEventListener('storage', onStorage)
     }
   }, [])
-
-  useLayoutEffect(() => {
-    if (!guideOpen || externalRequest) { setGuideRect(null); return }
-    const measure = () => {
-      const candidates = document.querySelectorAll<HTMLElement>('.pdf-pane:not(.is-collapsed) :is(.annot-mode-btn, .pane-more-toggle)')
-      const box = Array.from(candidates, element => element.getBoundingClientRect()).find(rect => rect.width >= 1 && rect.height >= 1)
-      if (!box) { setGuideRect(null); return }
-      setGuideRect({ left: box.left, top: box.top, width: box.width, height: box.height })
-    }
-    measure()
-    const raf = requestAnimationFrame(measure)
-    window.addEventListener('resize', measure)
-    return () => { cancelAnimationFrame(raf); window.removeEventListener('resize', measure) }
-  }, [guideOpen, externalRequest, sidebarCollapsed, swapped, vertical, collapsedPane])
 
   useEffect(() => {
     if (!toolboxOpen) return
@@ -1399,10 +1416,42 @@ function App() {
     return () => { clearTimeout(timer); unsubscribe() }
   }, [settings.autoCheckUpdates])
 
+  function launchPrintDialog() {
+    if (printSession || externalRequest || updateOpen || compareOpen || projectOpen || guideOpen) return
+    const availableSlots = (detached ? [1] : separated ? [0] : [0, 1]) as (0 | 1)[]
+    const loadedSlots = availableSlots.filter(slot => documents[slot] !== null)
+    if (!loadedSlots.length) return
+    setToolboxOpen(false)
+    setSettingsOpen(false)
+    exitInk()
+    const targetSlot = (!visibleSlots.includes(activeSlot) || activeCollapsed === activeSlot
+      ? (visibleSlots.find(slot => slot !== activeCollapsed) ?? firstSlot)
+      : activeSlot) as 0 | 1
+    const initialSlot = documents[targetSlot] && availableSlots.includes(targetSlot) ? targetSlot : loadedSlots[0]
+    const readContext = (slot: 0 | 1): PanePrintContext =>
+      panePrintRefs[slot].current?.getPrintContext() ?? {
+        pageNumber: viewsRef.current[slot]?.page ?? 1,
+        rotation: viewsRef.current[slot]?.rotation ?? 0,
+        viewportSlice: null,
+      }
+    setPrintSession({
+      availableSlots,
+      initialSlot,
+      contexts: [readContext(0), readContext(1)],
+    })
+  }
+  const openPrintDialog = useEffectEvent(launchPrintDialog)
+
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
+      if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === 'p') {
+        event.preventDefault()
+        openPrintDialog()
+        return
+      }
       const target = event.target as HTMLElement | null
       const editable = Boolean(target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT' || target.isContentEditable))
+      if (printSession) return
       if (compareOpen || projectOpen) {
         if (event.key === 'Escape') {
           event.preventDefault()
@@ -1443,7 +1492,7 @@ function App() {
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [guideOpen, guideHoverChoice, toolboxOpen, settingsOpen, externalRequest?.requestId, externalConfirm, updateOpen, externalSubmitting, separated, collapsedPane, compareOpen, projectOpen])
+  }, [guideOpen, guideHoverChoice, toolboxOpen, settingsOpen, externalRequest?.requestId, externalConfirm, updateOpen, externalSubmitting, separated, collapsedPane, compareOpen, projectOpen, printSession])
 
   useEffect(() => {
     const annotModeChanged = previousSearchAnnotations.current !== searchAnnotations
@@ -1641,16 +1690,34 @@ function App() {
     }
     setDragSplit(null); setDragHint(null)
   }
-  async function toggleShellIntegration(nextEnabled: boolean) {
+  async function toggleShellIntegration(patch: ShellIntegrationPatch) {
     const desktop = window.pdfCrossProbeDesktop
     if (!desktop || shellBusy) return
     setShellBusy(true)
     setShellError('')
     try {
-      const updated = await desktop.setShellIntegration(nextEnabled)
+      const updated = await desktop.setShellIntegration(patch)
       setShellStatus(updated)
+      if (typeof patch === 'object' && typeof patch.win11ClassicMenu === 'boolean') {
+        setExplorerRestartPending(true)
+      }
     } catch (error) {
       setShellError(error instanceof Error && error.message ? `无法更新系统右键关联：${error.message}` : '无法更新系统右键关联，可能受系统策略限制')
+    } finally {
+      setShellBusy(false)
+    }
+  }
+  async function handleRestartExplorer() {
+    const restart = window.pdfCrossProbeDesktop?.restartExplorer
+    if (!restart || shellBusy) return
+    if (!window.confirm('重启 Windows 资源管理器会让任务栏和已打开的文件夹窗口短暂刷新（约 1 秒），是否立即重启使一级右键菜单生效？')) return
+    setShellBusy(true)
+    setShellError('')
+    try {
+      await restart()
+      setExplorerRestartPending(false)
+    } catch (error) {
+      setShellError(error instanceof Error && error.message ? `无法重启资源管理器：${error.message}` : '无法重启资源管理器，请手动在任务管理器中重启')
     } finally {
       setShellBusy(false)
     }
@@ -1675,7 +1742,7 @@ function App() {
   }, [hasVisibleDocument])
 
   return <main className="app-shell">
-    <header className="app-header" inert={comparing || projectOpen || undefined}>
+    <header className="app-header" inert={comparing || projectOpen || Boolean(printSession) || undefined}>
       <div className="brand">
         <button className="icon-button sidebar-toggle" title={sidebarCollapsed ? `展开搜索栏 (${modKeyLabel}+F)` : '收起搜索栏'} aria-label={sidebarCollapsed ? '展开搜索栏' : '收起搜索栏'} aria-pressed={!sidebarCollapsed} onClick={() => setSidebarCollapsed(value => !value)}>
           {sidebarCollapsed ? <PanelLeftOpen size={18} /> : <PanelLeftClose size={18} />}
@@ -1684,6 +1751,8 @@ function App() {
         <div><h1>PDF 联动查看器</h1><span>Cross Probe · v{packageInfo.version}</span></div>
       </div>
       <div className="header-actions">
+        <button className="command icon-command" title={`打印 (${modKeyLabel}+P)`} aria-label="打印" disabled={!hasVisibleDocument}
+          onClick={launchPrintDialog}><Printer size={16} /><span>打印</span></button>
         {inkTool.mode === 'read' ? (
           <button className="command icon-command" title="临时画笔" aria-label="临时画笔" aria-pressed={false} disabled={!hasVisibleDocument}
             onClick={() => setInkTool(t => ({ ...t, mode: 'draw' }))}><Pencil size={16} /><span>画笔</span></button>
@@ -1860,6 +1929,7 @@ function App() {
         onSearchValue={value => { setSidebarCollapsed(false); setReviewTab('search'); addTerms([value]) }}
         active={reviewSlot === slot && !comparing} viewHistory={histories[slot]} onViewHistory={history => applySlotHistory(slot, history)}
         jump={jumps[slot] ?? undefined} onTraceSelection={text => traceNet(slot, text)} onSidecar={kind => sidecar(slot, kind)}
+        printHandleRef={panePrintRefs[slot as 0 | 1]}
         onViewChange={(_documentId, _page, view) => { if (view) { viewsRef.current[slot] = view; channel.current?.postMessage({ type: 'view', slot, view }); scheduleProjectSave() } }}
         onTolerant={value => { const next = tolerant.map((item, index) => index === slot ? value : item); setTolerant(next); broadcast({ ...stateRef.current, tolerant: next }) }} /></Fragment>)}
       {visibleSlots.length === 2 && ([0, 1] as const).map(slot => {
@@ -2046,20 +2116,92 @@ function App() {
             </div>
             {shellStatus?.supported && <div className="shell-integration-card">
               <div className="shell-info">
-                <strong><ExternalLink size={15} />{shellStatus.platform === 'linux' ? 'Linux 桌面入口与「打开方式」关联 (XDG)' : 'Windows 右键菜单与「打开方式」关联'}</strong>
+                <strong><ExternalLink size={15} />{shellStatus.platform === 'linux' ? 'Linux 桌面入口与「打开方式」关联' : 'Windows 右键菜单与 PDF 文件关联'}</strong>
                 <span>{shellStatus.platform === 'linux'
-                  ? '无需 root 权限，一键写入当前用户的 XDG 桌面关联（支持直接打开 / 作为 A 图打开 / 作为 B 图打开及系统「打开方式」列表）。'
-                  : '无需管理员权限，一键注册到当前用户的 PDF 右键菜单（支持直接打开 / 作为 A 图打开 / 作为 B 图打开）及系统「打开方式」列表。'}</span>
+                  ? '无需管理员权限，一键写入当前登录用户的个人桌面关联配置（支持直接打开 / 作为 A 图打开 / 作为 B 图打开及系统「打开方式」列表）。'
+                  : '无需管理员权限（仅写入当前登录用户的个人配置区）：支持独立开关 PDF 置顶右键菜单、是否关联 .pdf 文件类型，以及 Windows 11 一级右键菜单直显。'}</span>
               </div>
               <div className="shell-actions">
                 <span className={`shell-status-badge ${shellStatus.enabled ? 'is-enabled' : ''}`}>
-                  {shellStatus.enabled ? <><Check size={13} />已启用系统右键关联</> : '未注册系统关联'}
+                  {shellStatus.enabled
+                    ? <><Check size={13} />{shellStatus.contextMenu && !shellStatus.pdfAssociation
+                      ? '已启用右键菜单（未关联 PDF）'
+                      : !shellStatus.contextMenu && shellStatus.pdfAssociation
+                        ? '已关联 PDF 文件（未加右键项）'
+                        : '已启用系统右键关联'}</>
+                    : '未注册系统关联'}
                 </span>
                 <button type="button" className={shellStatus.enabled ? 'command' : 'search-command'} disabled={shellBusy}
                   onClick={() => void toggleShellIntegration(!shellStatus.enabled)}>
                   {shellStatus.enabled ? '取消右键与关联' : '注册右键与打开方式'}
                 </button>
               </div>
+              {shellStatus.platform !== 'linux' && (
+                <div className="shell-sub-options">
+                  <label className="setting-toggle">
+                    <div>
+                      <strong>PDF 右键快捷菜单（直接打开 / 作为 A 图 / 作为 B 图）</strong>
+                      <span>在 PDF 右键菜单置顶显示三项快捷入口，可单独启用而不改变双击默认阅读器</span>
+                    </div>
+                    <input
+                      type="checkbox"
+                      aria-label="PDF 右键快捷菜单"
+                      disabled={shellBusy}
+                      checked={shellStatus.contextMenu ?? shellStatus.enabled}
+                      onChange={event => void toggleShellIntegration({ contextMenu: event.target.checked })}
+                    />
+                  </label>
+                  <label className="setting-toggle">
+                    <div>
+                      <strong>关联 .pdf 文件类型（加入一级「打开方式」与默认应用候选）</strong>
+                      <span>开启后在 Win11 右键一级「打开方式」中直接可选本程序；设为系统默认后双击或右键首行「打开」即可直达</span>
+                    </div>
+                    <input
+                      type="checkbox"
+                      aria-label="关联 .pdf 文件类型"
+                      disabled={shellBusy}
+                      checked={shellStatus.pdfAssociation ?? shellStatus.enabled}
+                      onChange={event => void toggleShellIntegration({ pdfAssociation: event.target.checked })}
+                    />
+                  </label>
+                  {(shellStatus.pdfAssociation ?? shellStatus.enabled) && window.pdfCrossProbeDesktop?.openDefaultApps && (
+                    <div className="shell-inline-action">
+                      <span>如需双击 `.pdf` 直接由本程序打开，可在系统设置中确认一次默认 PDF 应用：</span>
+                      <button
+                        type="button"
+                        className="command"
+                        disabled={shellBusy}
+                        onClick={() => void window.pdfCrossProbeDesktop?.openDefaultApps?.().catch(() => {})}
+                      >
+                        <ExternalLink size={14} />系统默认应用设置
+                      </button>
+                    </div>
+                  )}
+                  {shellStatus.isWindows11 && (
+                    <label className="setting-toggle">
+                      <div>
+                        <strong>Windows 11 一级右键菜单直显（免点“显示更多选项”）</strong>
+                        <span>Windows 11 默认将未带应用商店证书的绿色便携软件菜单折叠进二级菜单；开启后在当前登录用户的个人配置区启用完整一级右键菜单（资源管理器全局生效，随时可恢复）</span>
+                      </div>
+                      <input
+                        type="checkbox"
+                        aria-label="Windows 11 一级右键菜单直显"
+                        disabled={shellBusy}
+                        checked={Boolean(shellStatus.win11ClassicMenu)}
+                        onChange={event => void toggleShellIntegration({ win11ClassicMenu: event.target.checked })}
+                      />
+                    </label>
+                  )}
+                  {explorerRestartPending && window.pdfCrossProbeDesktop?.restartExplorer && (
+                    <div className="shell-inline-action">
+                      <span>Windows 11 一级右键菜单配置已写入，重启资源管理器或重新登录后生效：</span>
+                      <button type="button" className="command" disabled={shellBusy} onClick={() => void handleRestartExplorer()}>
+                        <RefreshCw size={14} />立即重启资源管理器生效
+                      </button>
+                    </div>
+                  )}
+                </div>
+              )}
               {shellError && <div role="alert" className="error">{shellError}</div>}
             </div>}
             {shellStatus && !shellStatus.supported && shellStatus.platform === 'darwin' && <div className="setting-row">
@@ -2079,6 +2221,7 @@ function App() {
             <h3>全局快捷键</h3>
             <div className="shortcut-grid">
               <div><kbd>{modKeyLabel} + F</kbd><span>聚焦关键词搜索框</span></div>
+              <div><kbd>{modKeyLabel} + P</kbd><span>打印图纸或工具报告</span></div>
               <div><kbd>F3 / Shift+F3</kbd><span>下一处 / 上一处命中</span></div>
               <div><kbd>R</kbd><span>旋转当前活动图纸 90°</span></div>
               <div><kbd>{modKeyLabel} + 滚轮</kbd><span>以鼠标为中心缩放图纸</span></div>
@@ -2095,97 +2238,15 @@ function App() {
         </div>
       </div>
     </div>}
-    {guideOpen && !externalRequest && (() => {
-      const pad = 6
-      const popoverWidth = Math.min(440, window.innerWidth - 24)
-      const hasTarget = guideRect !== null
-      const ringLeft = hasTarget ? guideRect.left - pad : 0
-      const ringTop = hasTarget ? guideRect.top - pad : 0
-      const ringWidth = hasTarget ? guideRect.width + pad * 2 : 0
-      const ringHeight = hasTarget ? guideRect.height + pad * 2 : 0
-      const targetCenterX = hasTarget ? guideRect.left + guideRect.width / 2 : window.innerWidth / 2
-      const popLeft = hasTarget
-        ? Math.max(12, Math.min(window.innerWidth - popoverWidth - 12, targetCenterX - popoverWidth / 2))
-        : 0
-      const popTop = hasTarget ? Math.min(window.innerHeight - 280, ringTop + ringHeight + 16) : 0
-      const arrowLeft = hasTarget ? Math.max(22, Math.min(popoverWidth - 22, targetCenterX - popLeft)) : popoverWidth / 2
-      const card = (
-        <div
-          className={`settings-modal guide-modal ${hasTarget ? 'is-anchored' : ''}`}
-          role="dialog"
-          aria-modal="true"
-          aria-label="新功能使用引导"
-          style={hasTarget ? { left: popLeft, top: popTop, width: popoverWidth } : undefined}
-          onClick={event => event.stopPropagation()}
-        >
-          {hasTarget && <div className="guide-arrow" aria-hidden="true" style={{ left: arrowLeft }} />}
-          <header className="modal-header guide-header">
-            <div className="guide-heading">
-              <h2><Sparkles size={16} />点这里开启 · 查看元件详细注释</h2>
-              <span>v{packageInfo.version} 新功能引导 · 保存后后续更新不再弹出</span>
-            </div>
-            <button type="button" className="icon-button" aria-label="关闭使用引导" onClick={() => completeGuide(guideHoverChoice)}><X size={17} /></button>
-          </header>
-          <div className="modal-body guide-body">
-            <div className="guide-steps">
-              <div className="guide-step">
-                <span className="guide-step-icon"><MessageSquareText size={16} /></span>
-                <div>
-                  <strong>透明细框看全器件参数，不遮挡芯片引脚</strong>
-                  <p>打开带元件参数的原理图 PDF 后，上方高亮按钮会显示本页注释数。点击开启即可查看完整器件参数、一键复制或加入搜索；左侧搜索栏勾选「含元件注释」可直接搜料号。</p>
-                </div>
-              </div>
-              <div className="guide-step">
-                <span className="guide-step-icon"><Sparkles size={16} /></span>
-                <div>
-                  <strong>设置内可选 8 套界面风格</strong>
-                  <p>右上角「设置 → 界面风格」可切换初代 Material 1、经典工程、Material You 动态取色等风格。</p>
-                </div>
-              </div>
-            </div>
-            <section className="setting-section">
-              <h3>是否开启鼠标悬停预览？（后续可在「设置」随时修改）</h3>
-              <div className="guide-choice-grid" role="radiogroup" aria-label="元件注释触发方式">
-                <button type="button" role="radio" aria-checked={guideHoverChoice}
-                  className={`guide-choice-card ${guideHoverChoice ? 'is-active' : ''}`}
-                  onClick={() => setGuideHoverChoice(true)}>
-                  <div className="guide-choice-head">
-                    <MessageSquareText size={15} />
-                    <strong>开启悬停预览</strong>
-                    {guideHoverChoice && <Check size={14} className="style-card-check" />}
-                  </div>
-                  <span>停稳约 0.45 秒自动预览，划过不闪屏；点击立即固定。</span>
-                </button>
-                <button type="button" role="radio" aria-checked={!guideHoverChoice}
-                  className={`guide-choice-card ${!guideHoverChoice ? 'is-active' : ''}`}
-                  onClick={() => setGuideHoverChoice(false)}>
-                  <div className="guide-choice-head">
-                    <MousePointerClick size={15} />
-                    <strong>仅点击元件弹出</strong>
-                    {!guideHoverChoice && <Check size={14} className="style-card-check" />}
-                  </div>
-                  <span>关闭悬停自动弹窗，移动鼠标零打扰，点元件才弹出。</span>
-                </button>
-              </div>
-            </section>
-            <div className="guide-footer">
-              <button type="button" autoFocus className="search-command guide-confirm-btn" onClick={() => completeGuide(guideHoverChoice)}>
-                <Check size={15} />保存偏好并开始使用
-              </button>
-            </div>
-          </div>
-        </div>
-      )
-      return hasTarget ? (
-        <div className="guide-spotlight-overlay" onClick={() => completeGuide(guideHoverChoice)}>
-          <div className="guide-spotlight-ring" aria-hidden="true"
-            style={{ left: ringLeft, top: ringTop, width: ringWidth, height: ringHeight }} />
-          {card}
-        </div>
-      ) : (
-        <div className="modal-backdrop" onClick={() => completeGuide(guideHoverChoice)}>{card}</div>
-      )
-    })()}
+    {guideOpen && !externalRequest && (
+      <OnboardingGuide
+        version={packageInfo.version}
+        hoverChoice={guideHoverChoice}
+        onHoverChoiceChange={setGuideHoverChoice}
+        onComplete={completeGuide}
+        layoutKey={`${sidebarCollapsed}-${swapped}-${vertical}-${collapsedPane}`}
+      />
+    )}
     {updateOpen && <div className="modal-backdrop" onClick={() => setUpdateOpen(false)}>
       <div className="settings-modal" role="dialog" aria-modal="true" aria-label="软件更新" onClick={event => event.stopPropagation()}>
         <header className="modal-header"><h2>软件更新</h2><button aria-label="关闭更新" onClick={() => setUpdateOpen(false)}><X size={17} /></button></header>
@@ -2315,6 +2376,20 @@ function App() {
     </div>}
     {comparing && documents[0] && documents[1] && <RevisionCompare old={documents[0]} next={documents[1]}
       budget={windowCachePixels ?? undefined} onClose={() => setCompareOpen(false)} />}
+    {printSession && (
+      <PrintDialog
+        availableSlots={printSession.availableSlots}
+        initialSlot={printSession.initialSlot}
+        contexts={printSession.contexts}
+        documents={documents}
+        ink={ink}
+        colored={colored}
+        cachePixels={windowCachePixels ?? undefined}
+        onGetPrinters={window.pdfCrossProbeDesktop?.getPrinters ? () => window.pdfCrossProbeDesktop!.getPrinters!() : undefined}
+        onPrintDesktop={window.pdfCrossProbeDesktop?.print ? opts => window.pdfCrossProbeDesktop!.print!(opts) : undefined}
+        onClose={() => setPrintSession(null)}
+      />
+    )}
   </main>
 }
 export default App

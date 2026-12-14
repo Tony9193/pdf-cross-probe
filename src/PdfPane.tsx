@@ -1,4 +1,4 @@
-import { useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useEffectEvent, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { RefObject } from 'react'
 import { TextLayer } from 'pdfjs-dist'
 import type { PDFPageProxy, RenderTask } from 'pdfjs-dist'
@@ -16,12 +16,21 @@ import { acquirePdfRenderSlot as acquireRenderSlot } from './renderQueue'
 import { needsDetail, overlap } from './detailRegion'
 import type { DetailRegion, Region } from './detailRegion'
 import { captureDrawing, domBox, downloadBlob } from './drawingCapture'
+import type { PrintViewportSlice } from './printDrawing'
 import { intersectBoxes } from './reviewRaster'
 import type { Box } from './reviewRaster'
 import 'pdfjs-dist/web/pdf_viewer.css'
 
 export type ColoredMatch = Match & { term: string; color: string }
 export type Navigation = { id: string; documentId: string; term: string; match: Match; preservePosition?: boolean }
+export type PanePrintContext = {
+  pageNumber: number
+  rotation: number
+  viewportSlice: PrintViewportSlice | null
+}
+export type PanePrintHandle = {
+  getPrintContext: () => PanePrintContext
+}
 export type PasswordPrompt = { id: string; name: string; incorrect: boolean; attempts: number }
 export type TextSelection = { page: number; start: number; length: number }
 type Rectangle = { left: number; top: number; width: number; height: number; term: string; color: string; start: number; length: number; annotationId?: string }
@@ -221,6 +230,7 @@ type Props = {
   jump?: { id: string; documentId: string; page: number; point?: [number, number] }
   onTraceSelection?: (text: string) => void
   onSidecar?: (kind: 'save' | 'load') => void
+  printHandleRef?: RefObject<PanePrintHandle | null>
 }
 
 export default function PdfPane(props: Props) {
@@ -359,19 +369,39 @@ export default function PdfPane(props: Props) {
     return () => window.removeEventListener('keydown', cancel, true)
   }, [captureArea])
 
-  function screenshot(selection?: Box) {
+  function captureViewportSlice(selection?: Box): PrintViewportSlice | null {
     const scroll = scrollRef.current
-    if (!session || !scroll || captureJob.current) return
+    if (!session || !scroll || props.collapsed || scroll.clientWidth < 1 || scroll.clientHeight < 1) return null
     const origin = domBox(scroll)
     const view = { ...origin, width: scroll.clientWidth, height: scroll.clientHeight }
     const papers = Array.from(scroll.querySelectorAll<HTMLElement>(readingMode === 'continuous-scroll' ? '.page-slot[data-flow-page]' : '.paper[data-page]'))
     const pages = papers.map(element => ({ number: Number(element.dataset.flowPage ?? element.dataset.page), box: domBox(element) }))
     const range = selection ? intersectBoxes(view, selection) : view
     const slices = range ? pages.flatMap(({ box }) => intersectBoxes(box, range) ?? []) : []
-    if (!slices.length) { setCaptureMessage('选区内没有可复制的图面'); return }
+    if (!slices.length) return null
     const x = Math.min(...slices.map(box => box.x)), y = Math.min(...slices.map(box => box.y))
-    const area = { x, y, width: Math.max(...slices.map(box => box.x + box.width)) - x,
-      height: Math.max(...slices.map(box => box.y + box.height)) - y }
+    const area = {
+      x,
+      y,
+      width: Math.max(...slices.map(box => box.x + box.width)) - x,
+      height: Math.max(...slices.map(box => box.y + box.height)) - y,
+    }
+    return { pages, area }
+  }
+
+  useImperativeHandle(props.embeddedPage ? undefined : props.printHandleRef, () => ({
+    getPrintContext: () => ({
+      pageNumber,
+      rotation,
+      viewportSlice: captureViewportSlice(),
+    }),
+  }))
+
+  function screenshot(selection?: Box) {
+    if (!session || captureJob.current) return
+    const slice = captureViewportSlice(selection)
+    if (!slice) { setCaptureMessage('选区内没有可复制的图面'); return }
+    const { pages, area } = slice
     const abort = new AbortController()
     captureJob.current = abort
     setCaptureBusy(true); setCaptureMessage('正在生成 PNG…'); setCaptureFallback(null)

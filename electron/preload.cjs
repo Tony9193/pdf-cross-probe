@@ -32,7 +32,18 @@ contextBridge.exposeInMainWorld('pdfCrossProbeDesktop', {
     return () => ipcRenderer.removeListener('desktop:external-open-request', listener)
   },
   getShellStatus: () => ipcRenderer.invoke('desktop:get-shell-status'),
-  setShellIntegration: enabled => ipcRenderer.invoke('desktop:set-shell-integration', Boolean(enabled)),
+  setShellIntegration: value => ipcRenderer.invoke(
+    'desktop:set-shell-integration',
+    typeof value === 'boolean'
+      ? value
+      : {
+          ...(typeof value?.contextMenu === 'boolean' ? { contextMenu: value.contextMenu } : {}),
+          ...(typeof value?.pdfAssociation === 'boolean' ? { pdfAssociation: value.pdfAssociation } : {}),
+          ...(typeof value?.win11ClassicMenu === 'boolean' ? { win11ClassicMenu: value.win11ClassicMenu } : {}),
+        },
+  ),
+  openDefaultApps: () => ipcRenderer.invoke('desktop:open-default-apps'),
+  restartExplorer: () => ipcRenderer.invoke('desktop:restart-explorer'),
   openToolWindow: toolId => ipcRenderer.invoke('desktop:open-tool-window', toolId),
   registerProjectPdf: (file, sha256) => {
     const filename = webUtils.getPathForFile(file)
@@ -52,6 +63,9 @@ contextBridge.exposeInMainWorld('pdfCrossProbeDesktop', {
     return () => ipcRenderer.removeListener('desktop:project-flush', listener)
   },
   focusSession: sessionId => ipcRenderer.invoke('desktop:focus-session', sessionId),
+  getPrinters: () => ipcRenderer.invoke('desktop:get-printers'),
+  previewPrintPdf: options => ipcRenderer.invoke('desktop:print-preview-pdf', options),
+  print: options => ipcRenderer.invoke('desktop:print', options),
   getAccentColor: () => ipcRenderer.invoke('desktop:accent-color'),
   onAccentColorChange: callback => {
     const listener = (_event, color) => callback(color)

@@ -614,6 +614,91 @@ test('desktop loads PDFs offline and links native windows from a portable path',
     assert.equal(await secondary.locator('.pdf-pane').count(), 1)
     await secondary.getByTitle('GND · 文档 B · 下一处', { exact: true }).click()
     await main.waitForFunction(() => document.querySelector('[data-position="1:GND"]')?.textContent === '2 / 2')
+
+    // Verify Ctrl+P built-in multi-page preview, silent direct printer dispatch (no Win11 broken preview popup), and Save-as-PDF in tool window.
+    const savedToolPdfPath = path.join(temporary, 'tool-report-print.pdf')
+    await app.evaluate(({ BrowserWindow }, mockOutPath) => {
+      globalThis.__desktopPrintRecords = []
+      globalThis.__mockPrinters = [
+        { name: 'Lab_Laser_A3', displayName: '硬件实验室激光打印机', isDefault: true },
+      ]
+      globalThis.__mockSavePdfPath = mockOutPath
+      const attach = win => {
+        if (win.__printWrapped) return
+        win.__printWrapped = true
+        win.webContents.print = (options, callback) => {
+          void win.webContents.printToPDF({
+            printBackground: Boolean(options?.printBackground),
+            landscape: Boolean(options?.landscape),
+            pageSize: options?.pageSize || 'A4',
+          }).then(buf => {
+            globalThis.__desktopPrintRecords.push({
+              url: win.webContents.getURL(),
+              silent: options?.silent,
+              deviceName: options?.deviceName ?? '',
+              printBackground: options?.printBackground,
+              landscape: options?.landscape,
+              pageSize: options?.pageSize,
+              pdfBase64: Buffer.from(buf).toString('base64'),
+            })
+            callback?.(true, '')
+          }, err => callback?.(false, String(err)))
+        }
+      }
+      for (const win of BrowserWindow.getAllWindows()) attach(win)
+      globalThis.__onBrowserWinCreated = (_event, win) => attach(win)
+    }, savedToolPdfPath)
+    await app.evaluate(({ app: electronApp }) => {
+      electronApp.on('browser-window-created', globalThis.__onBrowserWinCreated)
+    })
+
+    await secondary.keyboard.press(`${modKey}+p`)
+    const secPrintModal = secondary.getByRole('dialog', { name: '打印图纸' })
+    await secPrintModal.waitFor()
+    assert.equal(await secPrintModal.getByLabel('目标打印机').inputValue(), '__browser_print__')
+    await secPrintModal.getByLabel('目标打印机').selectOption('Lab_Laser_A3')
+    await secPrintModal.getByLabel('纸张尺寸').selectOption('A3')
+    await secPrintModal.getByRole('radio', { name: /全部页面/ }).click()
+    await secPrintModal.getByRole('button', { name: '预览下一页' }).click()
+    await secPrintModal.locator('img[alt="第 2 页 打印预览"]').waitFor()
+    await secPrintModal.getByRole('button', { name: '打印（2 页）' }).click()
+    await secPrintModal.waitFor({ state: 'detached', timeout: 30000 })
+
+    const toolWinPromise = app.waitForEvent('window')
+    await main.getByRole('button', { name: '工程小工具', exact: true }).click()
+    await main.getByRole('dialog', { name: '选择工程小工具' }).getByRole('button', { name: /BOM 位号 \/ 用量体检工具/ }).click()
+    const toolWin = await toolWinPromise
+    toolWin.on('pageerror', error => errors.push(error.message))
+    await toolWin.getByRole('heading', { name: 'BOM 位号 / 用量体检工具', exact: true }).waitFor({ timeout: 30000 })
+    await toolWin.keyboard.press(`${modKey}+p`)
+    const toolPrintModal = toolWin.getByRole('dialog', { name: '打印报告' })
+    await toolPrintModal.waitFor()
+    await toolWin.waitForFunction(() => {
+      const img = document.querySelector('.tool-print-img')
+      return img && img.complete && img.naturalWidth > 0
+    })
+    await toolPrintModal.getByLabel('目标打印机').selectOption('__save_pdf__')
+    await toolPrintModal.getByRole('button', { name: /^保存 PDF/ }).click()
+    await toolPrintModal.waitFor({ state: 'detached', timeout: 30000 })
+
+    await app.evaluate(({ app: electronApp }) => {
+      if (globalThis.__onBrowserWinCreated) electronApp.removeListener('browser-window-created', globalThis.__onBrowserWinCreated)
+      delete globalThis.__mockPrinters
+      delete globalThis.__mockSavePdfPath
+    })
+    const printRecords = await app.evaluate(() => globalThis.__desktopPrintRecords ?? [])
+    assert.equal(printRecords.length, 1)
+    assert.equal(printRecords[0].silent, true)
+    assert.equal(printRecords[0].deviceName, 'Lab_Laser_A3')
+    assert.equal(printRecords[0].pageSize, 'A3')
+    assert.equal(printRecords[0].printBackground, true)
+    const printedDrawingPdf = await PDFDocument.load(Buffer.from(printRecords[0].pdfBase64, 'base64'))
+    assert.equal(printedDrawingPdf.getPageCount(), 2)
+    assert.equal(existsSync(savedToolPdfPath), true)
+    const printedToolPdf = await PDFDocument.load(readFileSync(savedToolPdfPath))
+    assert.ok(printedToolPdf.getPageCount() >= 1)
+    await toolWin.close()
+
     const closed = secondary.waitForEvent('close')
     await main.getByRole('button', { name: '恢复双栏', exact: true }).click()
     await closed
@@ -650,7 +735,26 @@ test('desktop loads PDFs offline and links native windows from a portable path',
     await settingsDialog.waitFor()
     if (process.platform === 'win32' || process.platform === 'linux') {
       assert.ok((await settingsDialog.textContent()).includes('未注册系统关联'))
-      await settingsDialog.getByRole('button', { name: '注册右键与打开方式' }).click()
+      if (process.platform === 'win32') {
+        const menuToggle = settingsDialog.getByLabel('PDF 右键快捷菜单')
+        const assocToggle = settingsDialog.getByLabel('关联 .pdf 文件类型')
+        const win11Toggle = settingsDialog.getByLabel('Windows 11 一级右键菜单直显')
+        await menuToggle.click()
+        await main.waitForFunction(() => document.querySelector('.shell-status-badge')?.textContent?.includes('已启用右键菜单（未关联 PDF）'))
+        await assocToggle.click()
+        await settingsDialog.getByRole('button', { name: '系统默认应用设置' }).click()
+        assert.equal(await app.evaluate(() => globalThis.__mockDefaultAppsOpened), 1)
+        await win11Toggle.click()
+        await main.waitForFunction(() => document.querySelector('input[aria-label="Windows 11 一级右键菜单直显"]')?.checked === true)
+        main.once('dialog', d => d.accept())
+        await settingsDialog.getByRole('button', { name: '立即重启资源管理器生效' }).click()
+        await main.waitForFunction(() => !document.querySelector('button')?.textContent?.includes('立即重启资源管理器生效'))
+        assert.equal(await app.evaluate(() => globalThis.__mockExplorerRestarted), 1)
+        await win11Toggle.click()
+        await main.waitForFunction(() => document.querySelector('input[aria-label="Windows 11 一级右键菜单直显"]')?.checked === false)
+      } else {
+        await settingsDialog.getByRole('button', { name: '注册右键与打开方式' }).click()
+      }
       await main.waitForFunction(() => document.querySelector('.shell-status-badge')?.classList.contains('is-enabled'))
       await settingsDialog.getByRole('button', { name: '取消右键与关联' }).click()
       await main.waitForFunction(() => !document.querySelector('.shell-status-badge')?.classList.contains('is-enabled'))
