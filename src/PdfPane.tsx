@@ -2,11 +2,16 @@ import { useEffect, useEffectEvent, useImperativeHandle, useLayoutEffect, useMem
 import type { RefObject } from 'react'
 import { TextLayer } from 'pdfjs-dist'
 import type { PDFPageProxy, RenderTask } from 'pdfjs-dist'
-import { ArrowLeft, ArrowRight, BookOpen, Check, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Copy, Ellipsis, FilePlus2, Hand, Lock, MessageSquareText, MousePointer2, Pin, RotateCw, Scan, ScanLine, Search, X, ZoomIn, ZoomOut } from 'lucide-react'
+// Lucide names left/right mirror around a vertical axis `FlipVertical2`.
+import { ArrowLeft, ArrowRight, BookOpen, Check, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Copy, Ellipsis, FilePlus2, FlipVertical2, Hand, Lock, MessageSquareText, MousePointer2, Pin, RotateCw, Ruler, Scan, Search, SlidersHorizontal, X, ZoomIn, ZoomOut } from 'lucide-react'
 import { getPageAnnotations, getPageText, indexPage } from './pdf'
 import type { PageAnnotation } from './annotations'
 import InkLayer from './InkLayer'
 import type { InkAction, InkState, InkTool } from './ink'
+import RulerLayer from './RulerLayer'
+import type { RulerSegment } from './RulerLayer'
+import { computeCalibrationFactor, formatRulerValue, measureRulerPoints } from './ruler'
+import type { RulerUnit } from './ruler'
 import type { DocumentSession, PageIndex } from './pdf'
 import { keywordAt } from './search'
 import type { Match } from './search'
@@ -48,6 +53,13 @@ type SharedAnnotationController = {
   onHotspotMove: (page: number, annotation: PageAnnotation, element: HTMLElement, clientX: number, clientY: number) => void
   onHotspotLeave: (page: number, annotation: PageAnnotation) => void
   onHotspotClick: (page: number, annotation: PageAnnotation, element: HTMLElement) => void
+}
+type SharedRulerController = {
+  active: boolean
+  unit: RulerUnit
+  calibrationFactor: number
+  segment: RulerSegment | null
+  onChange: (next: RulerSegment | null) => void
 }
 const hoverSettleDelayMs = 450
 const hoverMoveResetPx = 3
@@ -205,10 +217,11 @@ type Props = {
   ink: InkState; inkTool: InkTool; onInk: (action: InkAction) => void; onExitInk?: () => void
   slot: number; session: DocumentSession | null; error: string; loading: boolean
   collapsed?: boolean; transitioning?: boolean
-  dimOpacity?: number; autoFitOnLoad?: boolean; annotationHoverPreview?: boolean; rotationTrigger?: number
+  dimOpacity?: number; autoFitOnLoad?: boolean; annotationHoverPreview?: boolean; rotationTrigger?: number; mirrorTrigger?: number; rulerTrigger?: number
   defaultReadingMode?: ReadingMode; continuousMode?: ReadingMode; restoreView?: ViewSnapshot | null
-  embeddedPage?: number; sharedScroll?: RefObject<HTMLDivElement | null>; sharedScale?: number; sharedRotation?: number
+  embeddedPage?: number; sharedScroll?: RefObject<HTMLDivElement | null>; sharedScale?: number; sharedRotation?: number; sharedMirror?: boolean
   sharedAnnotationController?: SharedAnnotationController
+  sharedRulerController?: SharedRulerController
   parentViewRevision?: number
   flowMotion?: RefObject<{ until: number; direction: number; fast: boolean }>
   neighborSide?: number
@@ -238,8 +251,10 @@ export default function PdfPane(props: Props) {
   const [localPageNumber, setPageNumber] = useState(1)
   const [localScale, setScale] = useState(1)
   const [localRotation, setRotation] = useState(0)
+  const [localMirror, setMirror] = useState(false)
   const pageNumber = props.embeddedPage ?? localPageNumber
   const scale = props.sharedScale ?? localScale, rotation = props.sharedRotation ?? localRotation
+  const mirror = props.sharedMirror ?? localMirror
   const [readingMode, setReadingMode] = useState<ReadingMode>(props.defaultReadingMode ?? 'off')
   const [metadata, setPageMetadata] = useState<{ id: string; estimate?: PDFPageProxy; pages: (PDFPageProxy | undefined)[] }>({ id: '', pages: [] })
   const pageMetadata = metadata.id === session?.id ? metadata.pages : undefined
@@ -271,6 +286,13 @@ export default function PdfPane(props: Props) {
   const [dragging, setDragging] = useState(false)
   const [handTool, setHandTool] = useState(false)
   const [annotationMode, setAnnotationMode] = useState(false)
+  const [rulerMode, setRulerMode] = useState(false)
+  const [rulerUnit, setRulerUnit] = useState<RulerUnit>('mm')
+  const [rulerScaleFactor, setRulerScaleFactor] = useState(1)
+  const [rulerSegment, setRulerSegment] = useState<RulerSegment | null>(null)
+  const [calibrating, setCalibrating] = useState(false)
+  const [calibrationInput, setCalibrationInput] = useState('')
+  const [calibrationError, setCalibrationError] = useState('')
   const [activeCard, setActiveCard] = useState<ActiveAnnotationCard | null>(null)
   const [captureArea, setCaptureArea] = useState<(Box & { left: number; top: number }) | null>(null)
   const captureStart = useRef<{ x: number; y: number } | null>(null)
@@ -281,6 +303,7 @@ export default function PdfPane(props: Props) {
   const [moreTools, setMoreTools] = useState(false)
   const toolbarRef = useRef<HTMLDivElement>(null)
   const moreToolsButton = useRef<HTMLButtonElement>(null)
+  const actionsMenuRef = useRef<HTMLDetailsElement>(null)
   const activeCardRef = useRef<ActiveAnnotationCard | null>(null)
   activeCardRef.current = activeCard
   const [showEmptyFields, setShowEmptyFields] = useState(false)
@@ -304,6 +327,9 @@ export default function PdfPane(props: Props) {
   const seenNavigation = useRef('')
   const [readyNavigation, setReadyNavigation] = useState('')
   const seenJump = useRef('')
+  const seenRotationTrigger = useRef(props.rotationTrigger ?? 0)
+  const seenMirrorTrigger = useRef(props.mirrorTrigger ?? 0)
+  const seenRulerTrigger = useRef(props.rulerTrigger ?? 0)
   const pointerStart = useRef<{ x: number; y: number } | null>(null)
   const committedKey = useRef('')
   const committedBuffer = useRef<HTMLCanvasElement | null>(null)
@@ -336,8 +362,40 @@ export default function PdfPane(props: Props) {
   useEffect(() => {
     setCaptureArea(null); setCaptureMessage(''); setCaptureFallback(null); setCaptureBusy(false)
     setMoreTools(false)
+    actionsMenuRef.current?.removeAttribute('open')
+    setRulerMode(false); setRulerSegment(null); setRulerScaleFactor(1); setCalibrating(false); setCalibrationInput(''); setCalibrationError('')
     return () => { captureJob.current?.abort(); captureJob.current = null; captureStart.current = null }
   }, [session?.id])
+
+  useEffect(() => {
+    if (props.embeddedPage) return
+    const closeDetailsOutside = (event: PointerEvent) => {
+      const details = actionsMenuRef.current
+      if (details?.hasAttribute('open') && event.target instanceof Node && !details.contains(event.target)) {
+        details.removeAttribute('open')
+      }
+    }
+    const closeDetailsEscape = (event: KeyboardEvent) => {
+      const details = actionsMenuRef.current
+      if (event.key !== 'Escape' || !details?.hasAttribute('open') || props.collapsed) return
+      event.preventDefault(); event.stopImmediatePropagation()
+      details.removeAttribute('open')
+      details.querySelector('summary')?.focus()
+    }
+    document.addEventListener('pointerdown', closeDetailsOutside)
+    window.addEventListener('keydown', closeDetailsEscape, true)
+    return () => {
+      document.removeEventListener('pointerdown', closeDetailsOutside)
+      window.removeEventListener('keydown', closeDetailsEscape, true)
+    }
+  }, [props.embeddedPage, props.collapsed])
+
+  useEffect(() => {
+    if (tool.mode !== 'read' && rulerMode) {
+      setRulerMode(false)
+      setCalibrating(false)
+    }
+  }, [tool.mode, rulerMode])
 
   useEffect(() => {
     if (!moreTools) return
@@ -457,7 +515,7 @@ export default function PdfPane(props: Props) {
       const committed = committedFlow.current.documentId === session.id && committedFlow.current.mode === 'continuous-scroll' && committedFlow.current.layout.length
         ? committedFlow.current
         : { scale, rotation, layout: layoutRef.current }
-      const flowX = scroll.scrollLeft + scroll.clientWidth / 2 - paddingLeft
+      const rawFlowX = scroll.scrollLeft + scroll.clientWidth / 2 - paddingLeft
       const flowY = scroll.scrollTop + scroll.clientHeight / 2 - paddingTop
       const target = flowPage(committed.layout, flowY) ?? committed.layout[pageNumber - 1]
       const page = (target ? pageMetadata?.[target.page - 1] : pageMetadata?.[pageNumber - 1]) ?? committedPage.current?.page ?? metadata.estimate
@@ -467,21 +525,34 @@ export default function PdfPane(props: Props) {
       const clampedY = target ? Math.max(0, Math.min(target.height, rawLocalY)) : rawLocalY
       const unscaledY = rawLocalY - clampedY
       const viewport = page.getViewport({ scale: committed.scale, rotation: (page.rotate + committed.rotation) % 360 })
+      const flowX = mirror ? (target?.width ?? viewport.width) - rawFlowX : rawFlowX
       const point = viewport.convertToPdfPoint(flowX, clampedY)
       return {
         documentId: session.id, page: target?.page ?? pageNumber, scale: committed.scale, rotation: committed.rotation,
         mode: readingMode, x: point[0], y: point[1], unscaledY, navigationId: navigation?.id,
+        ...(mirror ? { mirror: true } : {}),
       }
     }
     const page = committedPage.current?.key === `${session.id}:${pageNumber}:${rotation}` ? committedPage.current.page : pageMetadata?.[pageNumber - 1]
     if (!page) return null
     const activeScale = committedPage.current?.key === `${session.id}:${pageNumber}:${rotation}` ? displayedScale.current : scale
     const viewport = page.getViewport({ scale: activeScale, rotation: (page.rotate + rotation) % 360 })
+    const rawX = scroll.scrollLeft + scroll.clientWidth / 2 - paddingLeft
     const point = viewport.convertToPdfPoint(
-      scroll.scrollLeft + scroll.clientWidth / 2 - paddingLeft,
+      mirror ? viewport.width - rawX : rawX,
       scroll.scrollTop + scroll.clientHeight / 2 - paddingTop,
     )
-    return { documentId: session.id, page: pageNumber, scale: activeScale, rotation, mode: readingMode, x: point[0], y: point[1], navigationId: navigation?.id }
+    return {
+      documentId: session.id,
+      page: pageNumber,
+      scale: activeScale,
+      rotation,
+      mode: readingMode,
+      x: point[0],
+      y: point[1],
+      navigationId: navigation?.id,
+      ...(mirror ? { mirror: true } : {}),
+    }
   }
 
   const reportView = useEffectEvent(() => {
@@ -534,7 +605,19 @@ export default function PdfPane(props: Props) {
 
   const effectiveAnnotationMode = props.sharedAnnotationController
     ? props.sharedAnnotationController.active
-    : (annotationMode && tool.mode === 'read' && !handTool && Boolean(session))
+    : (annotationMode && tool.mode === 'read' && !handTool && !rulerMode && Boolean(session))
+
+  const effectiveRulerMode = props.sharedRulerController
+    ? props.sharedRulerController.active
+    : (rulerMode && tool.mode === 'read' && !handTool && Boolean(session))
+
+  const rulerController: SharedRulerController = props.sharedRulerController ?? {
+    active: effectiveRulerMode,
+    unit: rulerUnit,
+    calibrationFactor: rulerScaleFactor,
+    segment: rulerSegment,
+    onChange: setRulerSegment,
+  }
 
   const annotationController: SharedAnnotationController = props.sharedAnnotationController ?? {
     active: effectiveAnnotationMode,
@@ -603,7 +686,7 @@ export default function PdfPane(props: Props) {
     lastNavigation.current = navigation?.id ?? ''
     setReadyNavigation('')
     queuedScale.current = view.scale
-    setScale(view.scale); setRotation(view.rotation); setPageNumber(view.page); setVisible([view.page])
+    setScale(view.scale); setRotation(view.rotation); setMirror(Boolean(view.mirror)); setPageNumber(view.page); setVisible([view.page])
     setViewRevision(value => value + 1)
   }
 
@@ -679,7 +762,7 @@ export default function PdfPane(props: Props) {
     setPageNumber(view?.page ?? 1)
     const initialScale = view?.scale ?? 1, initialRotation = view?.rotation ?? 0, initialMode = view?.mode ?? readingMode
     queuedScale.current = initialScale
-    setScale(initialScale); setRotation(initialRotation)
+    setScale(initialScale); setRotation(initialRotation); setMirror(Boolean(view?.mirror))
     if (view) setReadingMode(view.mode)
     setRectangles(previous => previous.length ? [] : previous); setRendered(null)
     clearHoverTimer(); setActiveCard(null); setShowEmptyFields(false); setCopiedTag('')
@@ -702,12 +785,61 @@ export default function PdfPane(props: Props) {
     void fitPage(pageNumber, rotation)
   }, [props.collapsed, viewRevision, session?.id, pageNumber, rotation])
 
-  useEffect(() => {
-    if (!props.rotationTrigger || !session) return
+  function toggleMirror() {
+    if (!session) return
+    activeZoom.current = null; zoomAnchor.current = null
+    if (!props.embeddedPage) {
+      const view = captureView()
+      if (view) {
+        view.mirror = !mirror
+        pendingView.current = view
+      }
+    }
+    setMirror(value => !value)
+  }
+
+  function toggleRuler(force?: boolean) {
+    if (!session) return
+    const next = force ?? !rulerMode
+    setRulerMode(next)
+    setCalibrating(false)
+    setCalibrationError('')
+    if (next) {
+      if (tool.mode !== 'read') props.onExitInk?.()
+      if (handTool) setHandTool(false)
+      if (annotationMode) {
+        clearHoverTimer()
+        setActiveCard(null)
+        setAnnotationMode(false)
+      }
+    }
+  }
+
+  useLayoutEffect(() => {
+    const next = props.rotationTrigger ?? 0
+    if (next === seenRotationTrigger.current) return
+    seenRotationTrigger.current = next
+    if (!next || !session) return
     activeZoom.current = null; zoomAnchor.current = null
     if (!props.embeddedPage) pendingView.current = captureView()
     setRotation(value => (value + 90) % 360)
-  }, [props.rotationTrigger])
+  }, [props.rotationTrigger, session])
+
+  useLayoutEffect(() => {
+    const next = props.mirrorTrigger ?? 0
+    if (next === seenMirrorTrigger.current) return
+    seenMirrorTrigger.current = next
+    if (!next || !session) return
+    toggleMirror()
+  }, [props.mirrorTrigger, session])
+
+  useLayoutEffect(() => {
+    const next = props.rulerTrigger ?? 0
+    if (next === seenRulerTrigger.current) return
+    seenRulerTrigger.current = next
+    if (!next || !session) return
+    toggleRuler()
+  }, [props.rulerTrigger, session])
 
   useLayoutEffect(() => {
     if (props.embeddedPage || !navigation || navigation.documentId !== session?.id || seenNavigation.current === navigation.id) return
@@ -725,13 +857,13 @@ export default function PdfPane(props: Props) {
     seenJump.current = jump.id
     if (jump.point && session) {
       recordJump()
-      restoreSnapshot({ documentId: session.id, page: jump.page, scale, rotation, mode: readingMode, x: jump.point[0], y: jump.point[1], screenY: 0 })
+      restoreSnapshot({ documentId: session.id, page: jump.page, scale, rotation, mirror, mode: readingMode, x: jump.point[0], y: jump.point[1], screenY: 0 })
     } else goToPage(jump.page)
   }, [props.jump, session?.id])
 
   useEffect(() => {
     reportView()
-  }, [session?.id, pageNumber, scale, rotation, readingMode, rendered])
+  }, [session?.id, pageNumber, scale, rotation, mirror, readingMode, rendered])
 
   useEffect(() => {
     if (!props.embeddedPage) changeReadingMode(props.defaultReadingMode ?? 'off')
@@ -798,10 +930,28 @@ export default function PdfPane(props: Props) {
   }, [props.sharedCache])
 
   useEffect(() => {
-    if (props.embeddedPage || (!activeCard && !effectiveAnnotationMode)) return
+    if (props.embeddedPage || (!activeCard && !effectiveAnnotationMode && !effectiveRulerMode)) return
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== 'Escape' || props.collapsed) return
       if (document.querySelector('.modal-backdrop, .guide-spotlight-overlay, .toolbox-popover')) return
+      if (calibrating) {
+        event.preventDefault()
+        event.stopPropagation()
+        setCalibrating(false)
+        setCalibrationError('')
+        return
+      }
+      if (effectiveRulerMode) {
+        event.preventDefault()
+        event.stopPropagation()
+        if (rulerSegment?.pendingSecondClick) {
+          setRulerSegment(null)
+        } else {
+          setRulerMode(false)
+          setRulerSegment(null)
+        }
+        return
+      }
       if (activeCardRef.current) {
         event.preventDefault()
         event.stopPropagation()
@@ -818,7 +968,7 @@ export default function PdfPane(props: Props) {
     }
     window.addEventListener('keydown', onKeyDown, true)
     return () => window.removeEventListener('keydown', onKeyDown, true)
-  }, [props.embeddedPage, activeCard, effectiveAnnotationMode, props.collapsed])
+  }, [props.embeddedPage, activeCard, effectiveAnnotationMode, effectiveRulerMode, calibrating, rulerSegment?.pendingSecondClick, props.collapsed])
 
   useEffect(() => {
     if (props.annotationHoverPreview !== false) return
@@ -1117,13 +1267,19 @@ export default function PdfPane(props: Props) {
           right = Math.max(right, rect.right); bottom = Math.max(bottom, rect.bottom)
         }
       }
-      if (left !== Infinity) next.push({
-        ...match, left: (left - origin.left) / measuredScale, top: (top - origin.top) / measuredScale,
-        width: (right - left) / measuredScale, height: (bottom - top) / measuredScale,
-      })
+      if (left !== Infinity) {
+        const localLeft = mirror ? (origin.right - right) / measuredScale : (left - origin.left) / measuredScale
+        next.push({
+          ...match,
+          left: localLeft,
+          top: (top - origin.top) / measuredScale,
+          width: (right - left) / measuredScale,
+          height: (bottom - top) / measuredScale,
+        })
+      }
     }
     setRectangles(next)
-  }, [rendered, matches, pageNumber, renderKey, rotation])
+  }, [rendered, matches, pageNumber, renderKey, rotation, mirror])
 
   useLayoutEffect(() => {
     if (props.embeddedPage) return
@@ -1135,11 +1291,13 @@ export default function PdfPane(props: Props) {
         ? Boolean(layout[view.page - 1])
         : rendered?.key === renderKey && rendered.page.pageNumber === view.page)
       if (ready && page) {
-        const point = page.getViewport({ scale, rotation: (page.rotate + rotation) % 360 }).convertToViewportPoint(view.x, view.y)
+        const vp = page.getViewport({ scale, rotation: (page.rotate + rotation) % 360 })
+        const point = vp.convertToViewportPoint(view.x, view.y)
         const style = getComputedStyle(scroll)
         const paddingLeft = Number.parseFloat(style.paddingLeft) || 0
         const paddingTop = Number.parseFloat(style.paddingTop) || 0
-        const desiredLeft = point[0] + paddingLeft - (view.screenX ?? scroll.clientWidth / 2)
+        const visualX = mirror ? vp.width - point[0] : point[0]
+        const desiredLeft = visualX + paddingLeft - (view.screenX ?? scroll.clientWidth / 2)
         const desiredTop = point[1] + (readingMode === 'continuous-scroll' ? layout[view.page - 1].top : 0) +
           (view.unscaledY ?? 0) + paddingTop - (view.screenY ?? scroll.clientHeight / 2)
         scroll.scrollTo({ left: Math.max(0, desiredLeft), top: Math.max(0, desiredTop), behavior: 'instant' })
@@ -1183,7 +1341,7 @@ export default function PdfPane(props: Props) {
       if (!wheelFrame.current) queuedScale.current = scale
       committedFlow.current = { documentId: session.id, scale, rotation, mode: readingMode, layout }
     }
-  }, [session?.id, readingMode, pageMetadata, layout, scale, rotation, rendered, renderKey, viewRevision])
+  }, [session?.id, readingMode, pageMetadata, layout, scale, rotation, mirror, rendered, renderKey, viewRevision])
 
   useLayoutEffect(() => {
     if (!navigation || navigation.documentId !== session?.id || navigation.match.page !== pageNumber || lastNavigation.current === navigation.id) return
@@ -1196,13 +1354,17 @@ export default function PdfPane(props: Props) {
     const paddingLeft = Number.parseFloat(getComputedStyle(scroll).paddingLeft)
     const paddingTop = Number.parseFloat(getComputedStyle(scroll).paddingTop)
     const pageOffset = props.embeddedPage ? (paperRef.current?.getBoundingClientRect().top ?? 0) - scroll.getBoundingClientRect().top + scroll.scrollTop : paddingTop
+    const unscaledPageWidth = rendered?.width ?? 0
+    const visualCenterX = mirror && unscaledPageWidth > 0
+      ? unscaledPageWidth - (target.left + target.width / 2)
+      : target.left + target.width / 2
     activeZoom.current = null
     scroll.scrollTo({
-      left: Math.max(0, (target.left + target.width / 2) * scale + paddingLeft - scroll.clientWidth / 2),
+      left: Math.max(0, visualCenterX * scale + paddingLeft - scroll.clientWidth / 2),
       top: Math.max(0, (target.top + target.height / 2) * scale + pageOffset - scroll.clientHeight / 2), behavior: 'instant',
     })
     if (performance.now() >= expandingUntil.current) lastNavigation.current = navigation.id
-  }, [rectangles, navigation, pageNumber, session?.id, props.collapsed, viewRevision, props.parentViewRevision, readyNavigation])
+  }, [rectangles, navigation, pageNumber, session?.id, props.collapsed, viewRevision, props.parentViewRevision, readyNavigation, mirror, rendered?.width])
 
   useEffect(() => {
     const scroll = scrollRef.current
@@ -1325,11 +1487,11 @@ export default function PdfPane(props: Props) {
       if (canReuse && previousZoom) {
         previousZoom.committed = false
         pendingView.current = {
-          documentId: session.id, page: previousZoom.page, scale: committed.scale, rotation: committed.rotation,
+          documentId: session.id, page: previousZoom.page, scale: committed.scale, rotation: committed.rotation, mirror,
           mode: readingMode, x: previousZoom.x, y: previousZoom.y, unscaledY: previousZoom.unscaledY, screenX, screenY,
         }
       } else {
-        const flowX = scroll.scrollLeft + screenX - paddingLeft
+        const rawFlowX = scroll.scrollLeft + screenX - paddingLeft
         const flowY = scroll.scrollTop + screenY - paddingTop
         const target = flowPage(committed.layout, flowY) ?? committed.layout[pageNumber - 1]
         const page = target && pageMetadata?.[target.page - 1]
@@ -1337,6 +1499,7 @@ export default function PdfPane(props: Props) {
           const rawLocalY = flowY - target.top
           const clampedY = Math.max(0, Math.min(target.height, rawLocalY))
           const unscaledY = rawLocalY - clampedY
+          const flowX = mirror ? target.width - rawFlowX : rawFlowX
           const point = page.getViewport({ scale: committed.scale, rotation: (page.rotate + committed.rotation) % 360 }).convertToPdfPoint(flowX, clampedY)
           activeZoom.current = {
             documentId: session.id, mode: readingMode, rotation: committed.rotation, page: target.page,
@@ -1344,7 +1507,7 @@ export default function PdfPane(props: Props) {
             committed: false, clamped: false, scrollLeft: scroll.scrollLeft, scrollTop: scroll.scrollTop,
           }
           pendingView.current = {
-            documentId: session.id, page: target.page, scale: committed.scale, rotation: committed.rotation,
+            documentId: session.id, page: target.page, scale: committed.scale, rotation: committed.rotation, mirror,
             mode: readingMode, x: point[0], y: point[1], unscaledY, screenX, screenY,
           }
         }
@@ -1401,10 +1564,11 @@ export default function PdfPane(props: Props) {
     function currentVisible(): Region | null {
       if (!scroll || !paper || !scroll.clientWidth || !scroll.clientHeight) return null
       const area = scroll.getBoundingClientRect(), origin = paper.getBoundingClientRect()
-      const left = Math.max(0, area.left + scroll.clientLeft - origin.left)
+      const screenLeft = Math.max(0, area.left + scroll.clientLeft - origin.left)
       const top = Math.max(0, area.top + scroll.clientTop - origin.top)
-      const width = Math.min(pageWidth, area.left + scroll.clientLeft + scroll.clientWidth - origin.left) - left
+      const width = Math.min(pageWidth, area.left + scroll.clientLeft + scroll.clientWidth - origin.left) - screenLeft
       const height = Math.min(pageHeight, area.top + scroll.clientTop + scroll.clientHeight - origin.top) - top
+      const left = mirror ? Math.max(0, pageWidth - (screenLeft + width)) : screenLeft
       return width >= 1 && height >= 1 ? { left, top, width, height } : null
     }
     const schedule = (initialDelay = 0) => {
@@ -1453,7 +1617,8 @@ export default function PdfPane(props: Props) {
         const lookAhead = Math.min(300, detailLatency.current + 45)
         const bias = (velocity: number, size: number) => performance.now() - previousTime > 200 ? 0 :
           Math.max(-size * 0.6, Math.min(size * 0.6, velocity * lookAhead))
-        const aheadX = bias(velocityX, scroll.clientWidth), aheadY = bias(velocityY, scroll.clientHeight)
+        const localVelocityX = mirror ? -velocityX : velocityX
+        const aheadX = bias(localVelocityX, scroll.clientWidth), aheadY = bias(velocityY, scroll.clientHeight)
         const visible = currentVisible()
         if (!visible || !needsDetail(detailRegion.current, visible, pageWidth, pageHeight, scale, dpr, aheadX, aheadY, refill)) return
         release = await acquireRenderSlot(slot, () => 1, abort.signal)
@@ -1461,7 +1626,7 @@ export default function PdfPane(props: Props) {
         const detail = detailRef.current
         if (!detail) return
         const actual = currentVisible()
-        const ax = bias(velocityX, scroll.clientWidth), ay = bias(velocityY, scroll.clientHeight)
+        const ax = bias(mirror ? -velocityX : velocityX, scroll.clientWidth), ay = bias(velocityY, scroll.clientHeight)
         if (!actual || !needsDetail(detailRegion.current, actual, pageWidth, pageHeight, scale, dpr, ax, ay, refill)) return
         const padX = scroll.clientWidth * 0.35, padY = scroll.clientHeight * 0.35
         const left = Math.max(0, Math.floor((actual.left - padX + Math.min(0, ax)) * dpr) / dpr)
@@ -1540,7 +1705,7 @@ export default function PdfPane(props: Props) {
     watchDpr()
     request(40)
     return () => { cancelled = true; abort.abort(); clearTimeout(timer); clearTimeout(refillTimer); task?.cancel(); observer.disconnect(); dprMedia?.removeEventListener('change', onDprChange); window.removeEventListener('resize', onMovement); scroll.removeEventListener('scroll', onMovement) }
-  }, [graphics?.buffer, renderKey, scale, rotation, props.precisionPixels, isOffscreen])
+  }, [graphics?.buffer, renderKey, scale, rotation, mirror, props.precisionPixels, isOffscreen])
 
   async function fitPage(targetPage = pageNumber, targetRotation = rotation, preserveCenter = false) {
     if (!session || !scrollRef.current) return
@@ -1632,7 +1797,7 @@ export default function PdfPane(props: Props) {
     } catch { /* ignore clipboard errors */ }
   }
 
-  const paper = <div className="paper" ref={paperRef} data-page={pageNumber}>
+  const paper = <div className={`paper ${mirror ? 'is-mirrored' : ''}`} ref={paperRef} data-page={pageNumber}>
     <div className="page-content" ref={contentRef} />
     <canvas ref={detailRef} className="detail-canvas" style={{ display: 'none' }} />
     <div ref={layerRef} className="textLayer" onPointerDown={event => { pointerStart.current = { x: event.clientX, y: event.clientY } }} onClick={clickText} />
@@ -1669,7 +1834,20 @@ export default function PdfPane(props: Props) {
       })}
     </div>}
     {session && rendered?.key === renderKey && (tool.mode !== 'read' || props.ink.strokes.length > 0) &&
-      <InkLayer key={renderKey} page={rendered.page} rotation={rotation} tool={tool} strokes={props.ink.strokes} edit={props.onInk} />}
+      <InkLayer key={renderKey} page={rendered.page} rotation={rotation} mirror={mirror} tool={tool} strokes={props.ink.strokes} edit={props.onInk} />}
+    {session && rendered?.key === renderKey && (rulerController.active || rulerController.segment?.page === pageNumber) && (
+      <RulerLayer
+        page={rendered.page}
+        scale={scale}
+        rotation={rotation}
+        mirror={mirror}
+        active={rulerController.active}
+        unit={rulerController.unit}
+        calibrationFactor={rulerController.calibrationFactor}
+        segment={rulerController.segment}
+        onChange={rulerController.onChange}
+      />
+    )}
   </div>
   if (props.embeddedPage) return paper
 
@@ -1685,9 +1863,11 @@ export default function PdfPane(props: Props) {
         : cardAnnotation.rawLines.join('\n'))
     : ''
 
+  const activeMeasurement = rulerSegment ? measureRulerPoints(rulerSegment.start, rulerSegment.end, rulerUnit, rulerScaleFactor) : null
+
   return <section ref={paneRef} className={`pdf-pane ${dragging ? 'drop-active' : ''} ${props.collapsed ? 'is-collapsed' : ''} ${props.transitioning ? 'is-transitioning' : ''}`}
-    data-slot={slot} data-rotation={rotation} inert={props.collapsed || undefined}
-    data-reading-mode={readingMode} data-annotation-mode={effectiveAnnotationMode ? 'on' : 'off'}
+    data-slot={slot} data-rotation={rotation} data-mirror={mirror ? 'on' : 'off'} inert={props.collapsed || undefined}
+    data-reading-mode={readingMode} data-annotation-mode={effectiveAnnotationMode ? 'on' : 'off'} data-ruler-mode={effectiveRulerMode ? 'on' : 'off'}
     onPointerDownCapture={() => props.onActivate?.()}
     onMouseDown={event => {
       if (tool.mode === 'read' && (event.button === 3 || event.button === 4) &&
@@ -1733,9 +1913,7 @@ export default function PdfPane(props: Props) {
         aria-expanded={moreTools} aria-controls={`pane-more-${slot}`}
         onPointerDown={event => event.preventDefault()} onClick={() => setMoreTools(value => !value)}><Ellipsis size={18} /></button>
       <div id={`pane-more-${slot}`} className={`pane-more-panel ${moreTools ? 'is-open' : ''}`}>
-      <i /><button title="后退 (Alt+←)" disabled={!props.viewHistory?.past.length} onClick={() => stepHistory(-1)}><ArrowLeft size={16} /></button>
-      <button title="前进 (Alt+→)" disabled={!props.viewHistory?.future.length} onClick={() => stepHistory(1)}><ArrowRight size={16} /></button>
-      <button title="缩小" disabled={!session || scale <= 0.1} onClick={() => changeScale(Math.max(0.1, scale / 1.25))}><ZoomOut size={17} /></button>
+      <i /><button title="缩小" disabled={!session || scale <= 0.1} onClick={() => changeScale(Math.max(0.1, scale / 1.25))}><ZoomOut size={17} /></button>
       <input className="zoom-value" aria-label={`文档 ${slot === 0 ? 'A' : 'B'} 缩放百分比`} title="缩放百分比" type="number" min={10} max={maxScale * 100} step={10} disabled={!session}
         value={zoomDraft?.base === Math.round(scale * 100) ? zoomDraft.value : Math.round(scale * 100)}
         onChange={event => {
@@ -1757,38 +1935,13 @@ export default function PdfPane(props: Props) {
           else if (event.key === 'Escape') { setZoomDraft(null); event.currentTarget.blur() }
         }} /><span>%</span>
       <button title="放大" disabled={!session || scale >= maxScale} onClick={() => changeScale(Math.min(maxScale, scale * 1.25))}><ZoomIn size={17} /></button>
-      {session && <button title="追踪所选网名" onPointerDown={event => event.preventDefault()}
-        onClick={() => {
-          const selection = window.getSelection()
-          if (selection?.anchorNode && selection.focusNode && scrollRef.current?.contains(selection.anchorNode) &&
-            scrollRef.current.contains(selection.focusNode)) props.onTraceSelection?.(selection.toString())
-          else props.onTraceSelection?.('')
-        }}><Search size={16} /></button>}
-      <details className="drawing-actions"><summary title="批注与截图" aria-label="批注与截图">
-        <ScanLine size={17} aria-hidden="true" /><span>批注与截图</span></summary>
-        <div>
-          <button disabled={!session || captureBusy} onClick={() => screenshot()}>复制带批注截图</button>
-          <button disabled={!session || captureBusy} onClick={() => {
-            if (!scrollRef.current || !paneRef.current) return
-            const { x, y } = domBox(scrollRef.current)
-            const pane = domBox(paneRef.current)
-            setMoreTools(false)
-            clearHoverTimer(); setActiveCard(null)
-            props.onExitInk?.()
-            setCaptureArea({ x, y, left: x - pane.x, top: y - pane.y, width: scrollRef.current.clientWidth, height: scrollRef.current.clientHeight })
-          }}>框选并复制</button>
-          <button disabled={!session?.fingerprint} onClick={() => props.onSidecar?.('save')}>导出批注 JSON</button>
-          <button disabled={!session?.fingerprint} onClick={() => props.onSidecar?.('load')}>导入批注 JSON</button>
-        </div>
-      </details>
-      <button title="顺时针旋转 90°" disabled={!session} onClick={() => { activeZoom.current = null; zoomAnchor.current = null; pendingView.current = captureView(); setRotation(value => (value + 90) % 360) }}><RotateCw size={17} /></button>
-      <button title="连续阅读" aria-label={`文档 ${slot === 0 ? 'A' : 'B'} 连续阅读`} aria-pressed={readingMode !== 'off'} disabled={!session}
-        onClick={() => changeReadingMode(readingMode === 'off' ? props.continuousMode ?? 'continuous-scroll' : 'off')}><BookOpen size={17} /></button>
+      <i /><button title="顺时针旋转 90°" aria-label={`文档 ${slot === 0 ? 'A' : 'B'} 顺时针旋转 90°`} disabled={!session} onClick={() => { activeZoom.current = null; zoomAnchor.current = null; pendingView.current = captureView(); setRotation(value => (value + 90) % 360) }}><RotateCw size={17} /></button>
+      <button title="水平镜像翻转 (H)" aria-label={`文档 ${slot === 0 ? 'A' : 'B'} 水平镜像`} aria-pressed={mirror} disabled={!session} onClick={toggleMirror}><FlipVertical2 size={17} /></button>
       <button title={handTool ? '文字选择' : '抓手平移'} aria-pressed={handTool && tool.mode === 'read'} onClick={() => {
         if (tool.mode !== 'read') props.onExitInk?.()
         setHandTool(value => {
           const next = !value
-          if (next) { clearHoverTimer(); setActiveCard(null); setAnnotationMode(false) }
+          if (next) { clearHoverTimer(); setActiveCard(null); setAnnotationMode(false); setRulerMode(false) }
           return next
         })
       }}>{handTool ? <MousePointer2 size={17} /> : <Hand size={17} />}</button>
@@ -1802,6 +1955,7 @@ export default function PdfPane(props: Props) {
           if (next) {
             if (tool.mode !== 'read') props.onExitInk?.()
             if (handTool) setHandTool(false)
+            if (rulerMode) setRulerMode(false)
           } else {
             clearHoverTimer()
             setActiveCard(null)
@@ -1811,7 +1965,71 @@ export default function PdfPane(props: Props) {
         <MessageSquareText size={16} />
         {currentPageAnnotationCount > 0 && <span className="annot-count-badge">{currentPageAnnotationCount > 99 ? '99+' : currentPageAnnotationCount}</span>}
       </button>
-      <label className="tolerance" title="强制容错"><input type="checkbox" aria-label="强制容错" checked={props.tolerant} onChange={event => props.onTolerant(event.target.checked)} /><span>强制容错</span></label>
+      <details ref={actionsMenuRef} className="drawing-actions">
+        <summary title="批注与截图" aria-label={`文档 ${slot === 0 ? 'A' : 'B'} 辅助与截图`}>
+          <SlidersHorizontal size={16} aria-hidden="true" /><span>辅助与截图</span>
+        </summary>
+        <div className="pane-submenu">
+          <button type="button" disabled={!session} aria-pressed={effectiveRulerMode} onClick={() => {
+            actionsMenuRef.current?.removeAttribute('open')
+            setMoreTools(false)
+            toggleRuler()
+          }}><Ruler size={15} /><span>标尺测距 (mm / mil)</span><kbd>M</kbd></button>
+          <button type="button" aria-label={`文档 ${slot === 0 ? 'A' : 'B'} 连续阅读`} aria-pressed={readingMode !== 'off'} disabled={!session}
+            onClick={() => {
+              actionsMenuRef.current?.removeAttribute('open')
+              changeReadingMode(readingMode === 'off' ? props.continuousMode ?? 'continuous-scroll' : 'off')
+            }}><BookOpen size={15} /><span>连续阅读模式</span></button>
+          <button type="button" disabled={!props.viewHistory?.past.length} onClick={() => {
+            actionsMenuRef.current?.removeAttribute('open')
+            stepHistory(-1)
+          }}><ArrowLeft size={15} /><span>后退视图</span><kbd>Alt+←</kbd></button>
+          <button type="button" disabled={!props.viewHistory?.future.length} onClick={() => {
+            actionsMenuRef.current?.removeAttribute('open')
+            stepHistory(1)
+          }}><ArrowRight size={15} /><span>前进视图</span><kbd>Alt+→</kbd></button>
+          {session && <button type="button" onPointerDown={event => event.preventDefault()}
+            onClick={() => {
+              actionsMenuRef.current?.removeAttribute('open')
+              setMoreTools(false)
+              const selection = window.getSelection()
+              if (selection?.anchorNode && selection.focusNode && scrollRef.current?.contains(selection.anchorNode) &&
+                scrollRef.current.contains(selection.focusNode)) props.onTraceSelection?.(selection.toString())
+              else props.onTraceSelection?.('')
+            }}><Search size={15} /><span>追踪所选网名</span></button>}
+          <label className="submenu-toggle" title="强制容错">
+            <span>强制容错匹配</span>
+            <input type="checkbox" aria-label="强制容错" checked={props.tolerant} onChange={event => props.onTolerant(event.target.checked)} />
+          </label>
+          <hr className="submenu-sep" />
+          <button type="button" disabled={!session || captureBusy} onClick={() => {
+            actionsMenuRef.current?.removeAttribute('open')
+            setMoreTools(false)
+            screenshot()
+          }}>复制带批注截图</button>
+          <button type="button" disabled={!session || captureBusy} onClick={() => {
+            if (!scrollRef.current || !paneRef.current) return
+            const { x, y } = domBox(scrollRef.current)
+            const pane = domBox(paneRef.current)
+            actionsMenuRef.current?.removeAttribute('open')
+            setMoreTools(false)
+            clearHoverTimer(); setActiveCard(null)
+            props.onExitInk?.()
+            setRulerMode(false)
+            setCaptureArea({ x, y, left: x - pane.x, top: y - pane.y, width: scrollRef.current.clientWidth, height: scrollRef.current.clientHeight })
+          }}>框选并复制</button>
+          <button type="button" disabled={!session?.fingerprint} onClick={() => {
+            actionsMenuRef.current?.removeAttribute('open')
+            setMoreTools(false)
+            props.onSidecar?.('save')
+          }}>导出批注 JSON</button>
+          <button type="button" disabled={!session?.fingerprint} onClick={() => {
+            actionsMenuRef.current?.removeAttribute('open')
+            setMoreTools(false)
+            props.onSidecar?.('load')
+          }}>导入批注 JSON</button>
+        </div>
+      </details>
       </div>
     </div>
     {props.samples.length > 0 && <div className="sample-bar"><select aria-label={`文档 ${slot === 0 ? 'A' : 'B'} 样本`} value="" onChange={event => props.onSample(event.target.value)}>
@@ -1820,6 +2038,76 @@ export default function PdfPane(props: Props) {
     {(props.error || renderError) && <div role="alert" className="error">{props.error || renderError}</div>}
     {captureMessage && <div className="capture-status" role="status">{captureMessage}{captureFallback &&
       <button onClick={() => downloadBlob(captureFallback, `${session?.name ?? 'drawing'}.png`)}>另存 PNG</button>}</div>}
+    {(effectiveRulerMode || rulerSegment) && session && (
+      <div className="ruler-hud" role="region" aria-label={`文档 ${slot === 0 ? 'A' : 'B'} 标尺测距`}>
+        <Ruler size={14} className="ruler-hud-icon" />
+        <span className="ruler-hud-readout">
+          {activeMeasurement
+            ? <><strong>{formatRulerValue(activeMeasurement.distance, rulerUnit)}</strong>
+                <small>ΔX {formatRulerValue(activeMeasurement.dx, rulerUnit)} · ΔY {formatRulerValue(activeMeasurement.dy, rulerUnit)}</small></>
+            : '点击或拖动图面两点测距'}
+        </span>
+        <div className="segmented ruler-unit-switch" role="group" aria-label="标尺单位">
+          <button type="button" aria-pressed={rulerUnit === 'mm'} onClick={() => setRulerUnit('mm')}>mm</button>
+          <button type="button" aria-pressed={rulerUnit === 'mil'} onClick={() => setRulerUnit('mil')}>mil</button>
+        </div>
+        {!calibrating ? (
+          <button
+            type="button"
+            className="ruler-hud-btn"
+            disabled={!activeMeasurement || activeMeasurement.distancePt < 0.05}
+            title="以当前测量的线段长度输入已知物理尺寸，校准非 1:1 图纸的比例尺"
+            onClick={() => {
+              if (!activeMeasurement) return
+              setCalibrationInput(rulerUnit === 'mm' ? activeMeasurement.distance.toFixed(2) : activeMeasurement.distance.toFixed(1))
+              setCalibrationError('')
+              setCalibrating(true)
+            }}
+          >
+            {Math.abs(rulerScaleFactor - 1) > 0.0005 ? `比例 ${rulerScaleFactor.toFixed(3)}×（校准）` : '1:1 校准'}
+          </button>
+        ) : (
+          <form
+            className="ruler-calibrate-form"
+            onSubmit={event => {
+              event.preventDefault()
+              if (!activeMeasurement) return
+              const res = computeCalibrationFactor(activeMeasurement.distancePt, calibrationInput, rulerUnit)
+              if (res.error) {
+                setCalibrationError(res.error)
+                return
+              }
+              setRulerScaleFactor(res.factor)
+              setCalibrationError('')
+              setCalibrating(false)
+            }}
+          >
+            <input
+              type="number"
+              step="any"
+              min="0.001"
+              aria-label="校准实际长度"
+              placeholder={`实际 ${rulerUnit}`}
+              value={calibrationInput}
+              onChange={event => setCalibrationInput(event.target.value)}
+            />
+            <span>{rulerUnit}</span>
+            <button type="submit" className="ruler-hud-btn is-primary">确定</button>
+            <button type="button" className="ruler-hud-btn" onClick={() => { setCalibrating(false); setCalibrationError('') }}>取消</button>
+          </form>
+        )}
+        {Math.abs(rulerScaleFactor - 1) > 0.0005 && !calibrating && (
+          <button type="button" className="ruler-hud-btn" onClick={() => setRulerScaleFactor(1)}>恢复 1:1</button>
+        )}
+        {rulerSegment && (
+          <button type="button" className="ruler-hud-btn" onClick={() => { setRulerSegment(null); setCalibrating(false); setCalibrationError('') }}>清除</button>
+        )}
+        <button type="button" className="ruler-hud-btn" aria-label="退出标尺测距" title="退出标尺测距 (Esc)" onClick={() => { setRulerMode(false); setRulerSegment(null); setCalibrating(false); setCalibrationError('') }}>
+          <X size={14} />
+        </button>
+        {calibrationError && <span role="alert" className="ruler-cal-error">{calibrationError}</span>}
+      </div>
+    )}
     <div className={`pdf-scroll ${handTool && tool.mode === 'read' ? 'hand-tool' : ''} ${panning ? 'is-panning' : ''}`} ref={scrollRef}
       onPointerDownCapture={event => {
         flowMotion.current.until = 0
@@ -1873,8 +2161,9 @@ export default function PdfPane(props: Props) {
         readingMode === 'continuous-scroll' ? <div className="page-flow" style={{ width: flowWidth, height: (layout.at(-1)?.top ?? 0) + (layout.at(-1)?.height ?? 0) + 20 }}>
           {mountedPages.map(number => layout[number - 1]).filter(Boolean).map(page => <div key={page.page} className="page-slot" data-flow-page={page.page} style={{ width: page.width, height: page.height, top: page.top }}>
             <PdfPane {...props} embeddedPage={page.page} sharedScroll={scrollRef}
-              sharedScale={scale} sharedRotation={rotation} sharedCache={pageCache} protectedKeys={protectedKeys}
+              sharedScale={scale} sharedRotation={rotation} sharedMirror={mirror} sharedCache={pageCache} protectedKeys={protectedKeys}
               sharedAnnotationController={annotationController}
+              sharedRulerController={rulerController}
               parentViewRevision={viewRevision} flowMotion={flowMotion}
               neighborSide={page.page < visible[0] ? -1 : 1}
               offscreen={!visible.includes(page.page)}

@@ -2,6 +2,7 @@ export type ReadingMode = 'off' | 'continuous-scroll' | 'wheel-page'
 export type ViewSnapshot = {
   documentId: string; page: number; scale: number; rotation: number; mode: ReadingMode
   x: number; y: number
+  mirror?: boolean
   unscaledY?: number
   navigationId?: string
   screenX?: number; screenY?: number

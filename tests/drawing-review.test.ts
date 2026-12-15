@@ -10,6 +10,8 @@ import type { ViewSnapshot } from '../src/reading.ts'
 import { comparePixels, drawingReferences } from '../src/reviewDiff.ts'
 import { parsePageRange, resolvePrintLandscape } from '../src/printDrawing.ts'
 import { pixelSize } from '../src/reviewRaster.ts'
+import { computeCalibrationFactor, formatRulerValue, measureRulerPoints } from '../src/ruler.ts'
+import { appendChecklistItems, filterChecklistItems, formatUncheckedItems, normalizeChecklistItems, parseChecklistTokens } from '../src/checklist.ts'
 import { DocumentSearchIndex } from '../src/search.ts'
 
 test('diff preserves thin lines and distinguishes unchanged, removed, added and recolored pixels', async () => {
@@ -130,4 +132,59 @@ test('parsePageRange normalizes punctuation, deduplicates in order and rejects o
   assert.equal(resolvePrintLandscape('landscape', { width: 600, height: 900 }), true)
   assert.equal(resolvePrintLandscape('portrait', { width: 1200, height: 800 }), false)
 })
+
+test('ruler converts PDF points to mm/mil accurately and validates scale calibration', () => {
+  // 72 PDF points === 1 inch === 25.40 mm === 1000.0 mil
+  const mm = measureRulerPoints([100, 100], [172, 100], 'mm', 1)
+  assert.equal(formatRulerValue(mm.distance, 'mm'), '25.40 mm')
+  assert.equal(formatRulerValue(mm.dx, 'mm'), '25.40 mm')
+  assert.equal(formatRulerValue(mm.dy, 'mm'), '0.00 mm')
+
+  const mil = measureRulerPoints([0, 0], [0, 72], 'mil', 1)
+  assert.equal(formatRulerValue(mil.distance, 'mil'), '1000.0 mil')
+
+  const cal = computeCalibrationFactor(72, '50.8', 'mm')
+  assert.equal(cal.error, undefined)
+  assert.ok(Math.abs(cal.factor - 2) < 1e-6)
+  const scaled = measureRulerPoints([0, 0], [72, 0], 'mm', cal.factor)
+  assert.equal(formatRulerValue(scaled.distance, 'mm'), '50.80 mm')
+
+  assert.match(computeCalibrationFactor(0, '10', 'mm').error ?? '', /非零长度/)
+  assert.match(computeCalibrationFactor(72, '-5', 'mm').error ?? '', /大于 0/)
+})
+
+test('checklist deduplicates tokens case-insensitively, filters progress and validates project payload', async () => {
+  const tokens = parseChecklistTokens('R3501, C102，U4\n r3501 ; TP12')
+  let seq = 0
+  const { items, added } = appendChecklistItems([], tokens, () => `id_${++seq}`)
+  assert.equal(added, 4)
+  assert.deepEqual(items.map(i => i.label), ['R3501', 'C102', 'U4', 'TP12'])
+
+  const toggled = items.map(i => (i.label === 'C102' ? { ...i, checked: true } : i))
+  assert.deepEqual(filterChecklistItems(toggled, 'checked').map(i => i.label), ['C102'])
+  assert.deepEqual(filterChecklistItems(toggled, 'unchecked').map(i => i.label), ['R3501', 'U4', 'TP12'])
+  assert.equal(formatUncheckedItems(toggled), 'R3501\nU4\nTP12')
+  assert.equal(normalizeChecklistItems([{ id: 'bad id!', label: 'R1', checked: 1 }, { id: 'x', label: 'r1', checked: false }]).length, 1)
+
+  const { validateProjectPayload } = createRequire(import.meta.url)('../electron/review-projects.cjs')
+  const sha256 = 'a'.repeat(64)
+  const refs = new Map([['tok', { kind: 'pdf', path: path.resolve('board.pdf'), sha256 }]])
+  const validated = validateProjectPayload({
+    id: null,
+    revision: 0,
+    name: 'Bottom Mirror Check',
+    bom: null,
+    checklist: toggled,
+    slots: [{
+      token: 'tok',
+      sha256,
+      strokes: [],
+      view: { page: 1, scale: 2, rotation: 0, mirror: true, mode: 'off', x: 120, y: 240 },
+    }, null],
+  }, refs)
+  assert.equal(validated.slots[0].view.mirror, true)
+  assert.equal(validated.checklist.length, 4)
+  assert.equal(validated.checklist[1].checked, true)
+})
+
 

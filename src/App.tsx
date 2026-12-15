@@ -1,8 +1,11 @@
 import { Fragment, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { PasswordResponses } from 'pdfjs-dist'
 import type { PDFDocumentLoadingTask } from 'pdfjs-dist'
-import { Activity, ArrowLeftRight, ArrowUpCircle, Calculator, Check, ChevronLeft, ChevronRight, ClipboardCheck, Columns2, Cpu, Download, Eraser, ExternalLink, FileDiff, Monitor, MonitorUp, Moon, PanelLeftClose, PanelLeftOpen, Pencil, Plus, Printer, RefreshCw, Rows2, Search, Settings, Sparkles, Spotlight, Square, Sun, Thermometer, Trash2, Undo2, Wrench, X } from 'lucide-react'
+import { Activity, ArrowLeftRight, ArrowUpCircle, Calculator, Check, CheckSquare, ChevronDown, ChevronLeft, ChevronRight, ClipboardCheck, Columns2, Cpu, Download, Eraser, ExternalLink, FileDiff, LayoutGrid, Monitor, MonitorUp, Moon, PanelLeftClose, PanelLeftOpen, Pencil, Plus, Printer, RefreshCw, Rows2, Search, Settings, Sparkles, Spotlight, Square, Sun, Thermometer, Trash2, Undo2, Wrench, X } from 'lucide-react'
 import { FolderOpen } from 'lucide-react'
+import ChecklistPanel from './ChecklistPanel'
+import { normalizeChecklistItems } from './checklist'
+import type { ChecklistItem } from './checklist'
 import PdfPane from './PdfPane'
 import OnboardingGuide from './OnboardingGuide'
 import PrintDialog from './PrintDialog'
@@ -46,6 +49,7 @@ const settingsStorageKey = 'pdf-cross-probe:settings:v1'
 type AppSettings = {
   theme: ThemeMode
   themeStyle: ThemeStyle
+  darkPaper: boolean
   dimOpacity: number
   defaultDim: boolean
   defaultTolerant: boolean
@@ -62,6 +66,7 @@ type AppSettings = {
 const defaultSettings: AppSettings = {
   theme: 'light',
   themeStyle: DEFAULT_THEME_STYLE,
+  darkPaper: false,
   dimOpacity: 0.62,
   defaultDim: false,
   defaultTolerant: false,
@@ -84,6 +89,7 @@ function loadSettings(): AppSettings {
     return {
       theme: normalizeThemeMode(parsed.theme),
       themeStyle: normalizeThemeStyle(parsed.themeStyle),
+      darkPaper: Boolean(parsed.darkPaper),
       dimOpacity: typeof parsed.dimOpacity === 'number' ? Math.max(0.25, Math.min(0.85, parsed.dimOpacity)) : 0.62,
       defaultDim: Boolean(parsed.defaultDim),
       defaultTolerant: Boolean(parsed.defaultTolerant),
@@ -199,7 +205,7 @@ declare global {
 
 type Term = { id: string; value: string; color: string }
 type DocumentInfo = { id: string; name: string; bytes: Uint8Array; password?: string }
-type SharedState = { terms: Term[]; dim: boolean; tolerant: boolean[]; searchAnnotations?: boolean; settings?: AppSettings }
+type SharedState = { terms: Term[]; dim: boolean; tolerant: boolean[]; searchAnnotations?: boolean; checklist?: ChecklistItem[]; settings?: AppSettings }
 type DocumentMetadata = { id: string; name: string; indexed: number; indexFailures?: number; annotationCount?: number; ready: boolean; waitingPassword?: boolean; texts: string[]; padReferenceBoundaries?: number[][]; annotations?: AnnotationSearchEntry[][] }
 type LeftIndexUpdate = DocumentSession | Omit<DocumentMetadata, 'texts' | 'padReferenceBoundaries' | 'annotations'> | null
 type LeftIndexDelta = { id: string; from: number; indexFailures?: number; annotationCount?: number; pages: { text: string; boundaries?: number[]; annotations?: AnnotationSearchEntry[] }[]; ready: boolean }
@@ -261,7 +267,11 @@ function App() {
   })
   const [guideHoverChoice, setGuideHoverChoice] = useState(() => settings.annotationHoverPreview)
   const [toolboxOpen, setToolboxOpen] = useState(false)
+  const [viewMenuOpen, setViewMenuOpen] = useState(false)
   const toolboxMenuRef = useRef<HTMLDivElement>(null)
+  const viewMenuRef = useRef<HTMLDivElement>(null)
+  const appHeaderRef = useRef<HTMLElement>(null)
+  const headerActionsRef = useRef<HTMLDivElement>(null)
   const sessionIdRef = useRef('')
   const [updateOpen, setUpdateOpen] = useState(false)
   const [updateStatus, setUpdateStatus] = useState<UpdateStatus>({ phase: 'idle', currentVersion: packageInfo.version })
@@ -285,6 +295,18 @@ function App() {
   const activeSlotRef = useRef<0 | 1>(0)
   activeSlotRef.current = activeSlot
   const [rotationTriggers, setRotationTriggers] = useState([0, 0])
+  const [mirrorTriggers, setMirrorTriggers] = useState([0, 0])
+  const [rulerTriggers, setRulerTriggers] = useState([0, 0])
+  const [checklist, setChecklist] = useState<ChecklistItem[]>(() => {
+    try {
+      const sid = new URLSearchParams(location.search).get('session')
+      if (!sid) return []
+      const raw = sessionStorage.getItem(`pdf-cross-probe:checklist:${sid}`)
+      return raw ? normalizeChecklistItems(JSON.parse(raw)) : []
+    } catch { return [] }
+  })
+  const checklistRef = useRef(checklist)
+  checklistRef.current = checklist
   const searchInputRef = useRef<HTMLTextAreaElement>(null)
   const activeTermIdRef = useRef<string | null>(null)
   const [documents, setDocuments] = useState<(DocumentSession | null)[]>([null, null])
@@ -390,13 +412,15 @@ function App() {
   const statsRef = useRef(statsDocuments)
   statsRef.current = statsDocuments
   const channel = useRef<BroadcastChannel | null>(null), childWindow = useRef<Window | null>(null)
-  const stateRef = useRef<SharedState>({ terms, dim, tolerant, searchAnnotations, settings }), colorCounter = useRef(0)
-  documentsRef.current = documents; termsRef.current = terms; stateRef.current = { terms, dim, tolerant, searchAnnotations, settings }
+  const stateRef = useRef<SharedState>({ terms, dim, tolerant, searchAnnotations, checklist, settings }), colorCounter = useRef(0)
+  documentsRef.current = documents; termsRef.current = terms; stateRef.current = { terms, dim, tolerant, searchAnnotations, checklist, settings }
 
   const resolvedTheme = settings.theme === 'system' ? (systemDark ? 'dark' : 'light') : settings.theme
   useLayoutEffect(() => {
     applyDocumentTheme(resolvedTheme, settings.themeStyle, systemAccent)
-  }, [resolvedTheme, settings.themeStyle, systemAccent])
+    if (settings.darkPaper) document.documentElement.dataset.darkPaper = 'true'
+    else delete document.documentElement.dataset.darkPaper
+  }, [resolvedTheme, settings.themeStyle, systemAccent, settings.darkPaper])
 
   useEffect(() => {
     const desktop = window.pdfCrossProbeDesktop
@@ -438,15 +462,33 @@ function App() {
   }, [])
 
   useEffect(() => {
-    if (!toolboxOpen) return
+    if (!toolboxOpen && !viewMenuOpen) return
     const onPointerDown = (event: PointerEvent) => {
-      if (toolboxMenuRef.current && !toolboxMenuRef.current.contains(event.target as Node)) {
+      if (toolboxOpen && toolboxMenuRef.current && !toolboxMenuRef.current.contains(event.target as Node)) {
         setToolboxOpen(false)
+      }
+      if (viewMenuOpen && viewMenuRef.current && !viewMenuRef.current.contains(event.target as Node)) {
+        setViewMenuOpen(false)
       }
     }
     window.addEventListener('pointerdown', onPointerDown)
     return () => window.removeEventListener('pointerdown', onPointerDown)
-  }, [toolboxOpen])
+  }, [toolboxOpen, viewMenuOpen])
+
+  function updateChecklist(next: ChecklistItem[], notify = true) {
+    const normalized = normalizeChecklistItems(next)
+    checklistRef.current = normalized
+    setChecklist(normalized)
+    try {
+      if (sessionIdRef.current) {
+        sessionStorage.setItem(`pdf-cross-probe:checklist:${sessionIdRef.current}`, JSON.stringify(normalized))
+      }
+    } catch { /* ignore storage errors */ }
+    if (notify) {
+      channel.current?.postMessage({ type: 'checklist', checklist: normalized })
+      scheduleProjectSave()
+    }
+  }
 
   function searchResult(session: DocumentSession | RemoteDocument, term: Term, slot: number): SearchResult {
     const result = searchCombined(
@@ -553,10 +595,17 @@ function App() {
       const view = viewsRef.current[i]
       return { token: file.source.token, sha256: file.source.sha256,
         view: view?.documentId === document.id ? { page: view.page, scale: view.scale, rotation: view.rotation, mode: view.mode,
-          x: view.x, y: view.y, unscaledY: view.unscaledY } : null,
+          x: view.x, y: view.y, unscaledY: view.unscaledY, ...(view.mirror ? { mirror: true } : {}) } : null,
         strokes: storedStrokes(inkRef.current[i].id === document.id ? inkRef.current[i].strokes : []) }
     })
-    return { id: previous?.id ?? null, revision: previous?.revision ?? 0, name, slots, bom: projectBom.current?.token ?? null }
+    return {
+      id: previous?.id ?? null,
+      revision: previous?.revision ?? 0,
+      name,
+      slots,
+      bom: projectBom.current?.token ?? null,
+      checklist: checklistRef.current,
+    }
   }
 
   function saveProject(name?: string) {
@@ -567,7 +616,7 @@ function App() {
       if (!desktop?.saveProject || !title) return
       const candidate = captureProject(title, name !== undefined)
       if (!name && candidate.slots.every(slot => slot === null)) return
-      const signature = JSON.stringify({ name: title, slots: candidate.slots, bom: candidate.bom })
+      const signature = JSON.stringify({ name: title, slots: candidate.slots, bom: candidate.bom, checklist: candidate.checklist })
       if (!name && signature === savedProjectState.current) return
       const saved = await desktop.saveProject(candidate)
       savedProjectState.current = signature
@@ -635,6 +684,7 @@ function App() {
       setProjectIssue(null); setCompareOpen(false)
       updateProject(opened.project)
       setBom(opened.bom)
+      updateChecklist(opened.checklist ?? [], true)
       savedProjectState.current = ''
       for (const [i, file] of opened.slots.entries()) {
         closeDocument(i, false)
@@ -1323,6 +1373,7 @@ function App() {
         const state = message.state as SharedState
         setKeywordState(state.terms); stateRef.current = state
         if (state.settings) setSettings(state.settings)
+        if (state.checklist) updateChecklist(state.checklist, false)
         if ('left' in message) {
           previousTolerance.current = state.tolerant
           previousSearchAnnotations.current = Boolean(state.searchAnnotations)
@@ -1338,6 +1389,8 @@ function App() {
         else if (message.focus) locate(message.focus)
       } else if (message.type === 'settings' && message.settings) {
         setSettings(message.settings)
+      } else if (message.type === 'checklist' && Array.isArray(message.checklist)) {
+        updateChecklist(message.checklist, false)
       } else if (message.type === 'file') void loadDocument(1, message.file.name, new Uint8Array(message.file.bytes), message.file.id, message.file.password, message.file.source)
       else if (message.type === 'password' && readRequests.current[1] === message.id) submitPassword(1, message.password, false)
       else if (message.type === 'cancel-file' && readRequests.current[1] === message.id) cancelPassword(1, false)
@@ -1422,6 +1475,7 @@ function App() {
     const loadedSlots = availableSlots.filter(slot => documents[slot] !== null)
     if (!loadedSlots.length) return
     setToolboxOpen(false)
+    setViewMenuOpen(false)
     setSettingsOpen(false)
     exitInk()
     const targetSlot = (!visibleSlots.includes(activeSlot) || activeCollapsed === activeSlot
@@ -1460,6 +1514,11 @@ function App() {
         }
         return
       }
+      if ((event.ctrlKey || event.metaKey) && !event.altKey && event.shiftKey && event.key.toLowerCase() === 'n') {
+        event.preventDefault()
+        openNewWindow()
+        return
+      }
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'f') {
         event.preventDefault()
         setReviewTab('search')
@@ -1467,8 +1526,33 @@ function App() {
         window.setTimeout(() => { searchInputRef.current?.focus(); searchInputRef.current?.select() }, 20)
         return
       }
+      if (event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey) {
+        const lower = event.key.toLowerCase()
+        if (lower === 'k') {
+          event.preventDefault()
+          setReviewTab('checklist')
+          setSidebarCollapsed(false)
+          return
+        }
+        if (lower === 's' && !detached && !separated) {
+          event.preventDefault()
+          setSwapped(value => !value)
+          return
+        }
+        if (lower === 'v' && !detached && !separated && !narrow) {
+          event.preventDefault()
+          changeCollapsed(null)
+          setVertical(prev => {
+            const next = !prev
+            persistSplits(splitSizes, next)
+            return next
+          })
+          return
+        }
+      }
       if (event.key === 'Escape') {
         if (guideOpen && !externalRequestRef.current) { event.preventDefault(); completeGuide(guideHoverChoice); return }
+        if (viewMenuOpen) { event.preventDefault(); setViewMenuOpen(false); return }
         if (toolboxOpen) { event.preventDefault(); setToolboxOpen(false); return }
         if (updateOpen) { event.preventDefault(); setUpdateOpen(false); return }
         if (settingsOpen) { event.preventDefault(); setSettingsOpen(false); return }
@@ -1483,16 +1567,21 @@ function App() {
         sendFocus(termId, undefined, undefined, event.shiftKey ? -1 : 1)
         return
       }
-      if (!editable && !event.ctrlKey && !event.metaKey && !event.altKey && !settingsOpen && !updateOpen && !externalRequestRef.current && event.key.toLowerCase() === 'r') {
-        const slot = detached ? 1 : separated ? 0 : collapsedPane !== null ? ((1 - collapsedPane) as 0 | 1) : activeSlotRef.current
-        if (!documentsRef.current[slot]) return
-        event.preventDefault()
-        setRotationTriggers(current => current.map((v, idx) => idx === slot ? v + 1 : v))
+      if (!editable && !event.ctrlKey && !event.metaKey && !event.altKey && !settingsOpen && !updateOpen && !externalRequestRef.current) {
+        const lower = event.key.toLowerCase()
+        if (lower === 'r' || lower === 'h' || lower === 'm') {
+          const slot = detached ? 1 : separated ? 0 : collapsedPane !== null ? ((1 - collapsedPane) as 0 | 1) : activeSlotRef.current
+          if (!documentsRef.current[slot]) return
+          event.preventDefault()
+          if (lower === 'r') setRotationTriggers(current => current.map((v, idx) => idx === slot ? v + 1 : v))
+          else if (lower === 'h') setMirrorTriggers(current => current.map((v, idx) => idx === slot ? v + 1 : v))
+          else setRulerTriggers(current => current.map((v, idx) => idx === slot ? v + 1 : v))
+        }
       }
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [guideOpen, guideHoverChoice, toolboxOpen, settingsOpen, externalRequest?.requestId, externalConfirm, updateOpen, externalSubmitting, separated, collapsedPane, compareOpen, projectOpen, printSession])
+  }, [guideOpen, guideHoverChoice, viewMenuOpen, toolboxOpen, settingsOpen, externalRequest?.requestId, externalConfirm, updateOpen, externalSubmitting, separated, narrow, splitSizes, collapsedPane, compareOpen, projectOpen, printSession])
 
   useEffect(() => {
     const annotModeChanged = previousSearchAnnotations.current !== searchAnnotations
@@ -1741,8 +1830,27 @@ function App() {
     }
   }, [hasVisibleDocument])
 
+  useLayoutEffect(() => {
+    const header = appHeaderRef.current
+    const actions = headerActionsRef.current
+    if (!header || !actions) return
+    const fit = () => {
+      header.classList.remove('is-compact', 'is-ultra-compact')
+      if (actions.scrollWidth > actions.clientWidth + 1 || header.scrollWidth > header.clientWidth + 1) {
+        header.classList.add('is-compact')
+        if (actions.scrollWidth > actions.clientWidth + 1 || header.scrollWidth > header.clientWidth + 1) {
+          header.classList.add('is-ultra-compact')
+        }
+      }
+    }
+    fit()
+    const observer = new ResizeObserver(fit)
+    observer.observe(header)
+    return () => observer.disconnect()
+  }, [inkTool.mode, inkTool.shape, project?.name, detached, separated, narrow, updateStatus.phase])
+
   return <main className="app-shell">
-    <header className="app-header" inert={comparing || projectOpen || Boolean(printSession) || undefined}>
+    <header className="app-header" ref={appHeaderRef} inert={comparing || projectOpen || Boolean(printSession) || undefined}>
       <div className="brand">
         <button className="icon-button sidebar-toggle" title={sidebarCollapsed ? `展开搜索栏 (${modKeyLabel}+F)` : '收起搜索栏'} aria-label={sidebarCollapsed ? '展开搜索栏' : '收起搜索栏'} aria-pressed={!sidebarCollapsed} onClick={() => setSidebarCollapsed(value => !value)}>
           {sidebarCollapsed ? <PanelLeftOpen size={18} /> : <PanelLeftClose size={18} />}
@@ -1750,7 +1858,7 @@ function App() {
         <img className="brand-badge" src="./app-icon.png" alt="" draggable={false} />
         <div><h1>PDF 联动查看器</h1><span>Cross Probe · v{packageInfo.version}</span></div>
       </div>
-      <div className="header-actions">
+      <div className="header-actions" ref={headerActionsRef}>
         <button className="command icon-command" title={`打印 (${modKeyLabel}+P)`} aria-label="打印" disabled={!hasVisibleDocument}
           onClick={launchPrintDialog}><Printer size={16} /><span>打印</span></button>
         {inkTool.mode === 'read' ? (
@@ -1784,15 +1892,127 @@ function App() {
           <FileDiff size={16} /><span>版本对比</span></button>}
         {!detached && window.pdfCrossProbeDesktop?.listProjects && <button className="command icon-command" title={project ? `工程：${project.name}` : '本机工程'}
           aria-label="本机工程" onClick={() => void showProjects()}><FolderOpen size={16} /><span>{project ? `工程：${project.name}` : '工程'}</span></button>}
-        <button className="command icon-command" title="新建窗口" aria-label="新建窗口" onClick={openNewWindow}><Plus size={16} /><span>新建窗口</span></button>
-        {!detached && !separated && <button className="command icon-command" title="互换 A/B 面板位置" aria-pressed={swapped} onClick={() => setSwapped(value => !value)}><ArrowLeftRight size={16} /><span>互换 A/B</span></button>}
-        {!detached && !separated && !narrow && <div className="segmented"><button title="左右分屏" aria-pressed={!vertical} onClick={() => { changeCollapsed(null); setVertical(false); persistSplits(splitSizes, false) }}><Columns2 size={17} /></button><button title="上下分屏" aria-pressed={vertical} onClick={() => { changeCollapsed(null); setVertical(true); persistSplits(splitSizes, true) }}><Rows2 size={17} /></button></div>}
         <div className="segmented"><button title="色块描边" aria-pressed={!dim} onClick={() => { setDim(false); broadcast({ ...stateRef.current, dim: false }) }}><Square size={17} /></button><button title="PADS 高亮模式" aria-pressed={dim} onClick={() => { setDim(true); broadcast({ ...stateRef.current, dim: true }) }}><Spotlight size={17} /></button></div>
-        {!detached && <button className="command" onClick={separated ? restore : separate}><MonitorUp size={16} />{separated ? '恢复双栏' : '双屏窗口'}</button>}
+        {!detached && separated && <button className="command icon-command" title="恢复双栏" aria-label="恢复双栏" onClick={restore}><MonitorUp size={16} /><span>恢复双栏</span></button>}
+        <div className="toolbox-menu-anchor" ref={viewMenuRef}>
+          <button
+            type="button"
+            className="command icon-command"
+            title="视图、分屏与窗口菜单"
+            aria-label="视图与窗口"
+            aria-haspopup="menu"
+            aria-expanded={viewMenuOpen}
+            aria-pressed={viewMenuOpen}
+            onClick={() => { setToolboxOpen(false); setViewMenuOpen(value => !value) }}
+          >
+            <LayoutGrid size={16} />
+            <span>视图</span>
+            <ChevronDown size={13} />
+          </button>
+          {viewMenuOpen && (
+            <div className="header-submenu" role="menu" aria-label="视图与窗口菜单">
+              <button
+                type="button"
+                role="menuitem"
+                aria-pressed={reviewTab === 'checklist' && !sidebarCollapsed}
+                onClick={() => {
+                  setViewMenuOpen(false)
+                  setReviewTab('checklist')
+                  setSidebarCollapsed(false)
+                }}
+              >
+                <CheckSquare size={15} />
+                <span>打勾核对栏{checklist.length > 0 ? `（${checklist.filter(i => i.checked).length}/${checklist.length}）` : ''}</span>
+                <kbd>Alt+K</kbd>
+              </button>
+              {!detached && !separated && (
+                <button
+                  type="button"
+                  role="menuitem"
+                  title="互换 A/B 面板位置"
+                  aria-pressed={swapped}
+                  onClick={() => {
+                    setViewMenuOpen(false)
+                    setSwapped(value => !value)
+                  }}
+                >
+                  <ArrowLeftRight size={15} />
+                  <span>互换 A/B 面板位置</span>
+                  <kbd>Alt+S</kbd>
+                </button>
+              )}
+              {!detached && !separated && !narrow && (
+                <>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    title="左右分屏"
+                    aria-pressed={!vertical}
+                    onClick={() => {
+                      setViewMenuOpen(false)
+                      changeCollapsed(null)
+                      setVertical(false)
+                      persistSplits(splitSizes, false)
+                    }}
+                  >
+                    <Columns2 size={15} />
+                    <span>左右分屏</span>
+                    <kbd>Alt+V</kbd>
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    title="上下分屏"
+                    aria-pressed={vertical}
+                    onClick={() => {
+                      setViewMenuOpen(false)
+                      changeCollapsed(null)
+                      setVertical(true)
+                      persistSplits(splitSizes, true)
+                    }}
+                  >
+                    <Rows2 size={15} />
+                    <span>上下分屏</span>
+                    <kbd>Alt+V</kbd>
+                  </button>
+                </>
+              )}
+              {!detached && (
+                <button
+                  type="button"
+                  role="menuitem"
+                  aria-label={separated ? '恢复双栏' : '双屏窗口'}
+                  onClick={() => {
+                    setViewMenuOpen(false)
+                    if (separated) restore()
+                    else separate()
+                  }}
+                >
+                  <MonitorUp size={15} />
+                  <span>{separated ? '恢复双栏' : '双屏窗口'}</span>
+                </button>
+              )}
+              <hr className="submenu-sep" />
+              <button
+                type="button"
+                role="menuitem"
+                aria-label="新建窗口"
+                onClick={() => {
+                  setViewMenuOpen(false)
+                  openNewWindow()
+                }}
+              >
+                <Plus size={15} />
+                <span>新建窗口</span>
+                <kbd>{modKeyLabel}+Shift+N</kbd>
+              </button>
+            </div>
+          )}
+        </div>
         <div className="toolbox-menu-anchor" ref={toolboxMenuRef}>
           <button type="button" className="icon-button toolbox-trigger" title="工程小工具" aria-label="工程小工具"
             aria-haspopup="dialog" aria-expanded={toolboxOpen} aria-pressed={toolboxOpen}
-            onClick={() => setToolboxOpen(value => !value)}>
+            onClick={() => { setViewMenuOpen(false); setToolboxOpen(value => !value) }}>
             <Wrench size={16} />
           </button>
           {toolboxOpen && <div className="toolbox-popover" role="dialog" aria-label="选择工程小工具">
@@ -1826,7 +2046,7 @@ function App() {
             </div>
           </div>}
         </div>
-        <button className="command icon-command" title="偏好设置" aria-label="偏好设置" aria-expanded={settingsOpen} onClick={() => { setToolboxOpen(false); setSettingsOpen(true) }}><Settings size={16} /><span>设置</span></button>
+        <button className="command icon-command" title="偏好设置" aria-label="偏好设置" aria-expanded={settingsOpen} onClick={() => { setToolboxOpen(false); setViewMenuOpen(false); setSettingsOpen(true) }}><Settings size={16} /><span>设置</span></button>
         {['available', 'downloading', 'verifying', 'ready'].includes(updateStatus.phase) && <button className="command update-badge" onClick={() => setUpdateOpen(true)}><ArrowUpCircle size={16} />更新 v{updateStatus.version}</button>}
       </div>
     </header>
@@ -1839,10 +2059,43 @@ function App() {
     }} />
     <div className="workspace" inert={comparing || projectOpen || undefined}><aside className={`search-sidebar ${sidebarCollapsed ? 'is-collapsed' : ''}`} inert={sidebarCollapsed || undefined}>
       <div className="review-tabs" aria-label="侧栏视图">
-        {([['search', '搜索'], ['outline', '目录'], ['thumbnails', '缩略图'], ['nets', '网络']] as const).map(([tab, label]) =>
-          <button key={tab} aria-pressed={reviewTab === tab} onClick={() => setReviewTab(tab)}>{label}</button>)}
+        {([['search', '搜索'], ['outline', '目录'], ['thumbnails', '缩略图'], ['nets', '网络'], ['checklist', '打勾']] as const).map(([tab, label]) =>
+          <button key={tab} aria-pressed={reviewTab === tab} onClick={() => setReviewTab(tab)}>
+            {label}
+            {tab === 'checklist' && checklist.length > 0 && (
+              <small className="tab-mini-badge">{checklist.filter(item => item.checked).length}/{checklist.length}</small>
+            )}
+          </button>)}
       </div>
-      {reviewTab !== 'search' ? <>
+      {reviewTab === 'checklist' ? (
+        <ChecklistPanel
+          items={checklist}
+          searchTerms={terms.map(t => t.value)}
+          activeLabel={
+            (activeTermIdRef.current ? terms.find(t => t.id === activeTermIdRef.current)?.value : terms.at(-1)?.value) ?? null
+          }
+          hitSummary={label => {
+            const existing = terms.find(t => termKey(t.value) === termKey(label))
+            const countFor = (slot: 0 | 1) => {
+              const doc = statsDocuments[slot]
+              if (!doc) return 0
+              if (existing) return results[slot].get(existing.id)?.matches.length ?? 0
+              return searchCombined(doc.search, searchAnnotations ? doc.annotationSearch : undefined, label, tolerant[slot]).matches.length
+            }
+            return { a: countFor(0), b: countFor(1) }
+          }}
+          onChange={next => updateChecklist(next, true)}
+          onLocate={label => {
+            const existing = termsRef.current.find(t => termKey(t.value) === termKey(label))
+            if (existing) {
+              const step = activeTermIdRef.current === existing.id ? 1 : undefined
+              sendFocus(existing.id, undefined, undefined, step)
+            } else {
+              addTerms([label])
+            }
+          }}
+        />
+      ) : reviewTab !== 'search' ? <>
         <div className="review-tabs" aria-label="浏览文档">
           {visibleSlots.map(slot => <button key={slot} aria-pressed={reviewSlot === slot} onClick={() => { changeCollapsed(null); setActiveSlot(slot === 0 ? 0 : 1) }}>{slot === 0 ? '文档 A' : '文档 B'}</button>)}
         </div>
@@ -1918,7 +2171,8 @@ function App() {
          ink={ink[slot]} inkTool={inkTool} onInk={action => applyInk(slot, documents[slot]?.id ?? '', action, true)} onExitInk={exitInk}
         cachePixels={windowCachePixels === null ? undefined : Math.floor(windowCachePixels / visibleSlots.length)}
         collapsed={activeCollapsed === slot} transitioning={transitioningSlot === slot}
-        dimOpacity={settings.dimOpacity} autoFitOnLoad={settings.autoFitOnLoad} annotationHoverPreview={settings.annotationHoverPreview} rotationTrigger={rotationTriggers[slot]}
+        dimOpacity={settings.dimOpacity} autoFitOnLoad={settings.autoFitOnLoad} annotationHoverPreview={settings.annotationHoverPreview}
+        rotationTrigger={rotationTriggers[slot]} mirrorTrigger={mirrorTriggers[slot]} rulerTrigger={rulerTriggers[slot]}
         defaultReadingMode={settings.defaultReadingMode} continuousMode={settings.continuousMode} restoreView={viewsRef.current[slot]}
         passwordPrompt={passwordPrompts[slot]} matches={colored[slot]} navigation={navigation[slot]} dim={dim} tolerant={tolerant[slot]} samples={samples}
         onActivate={() => setActiveSlot(slot as 0 | 1)}
@@ -2058,6 +2312,10 @@ function App() {
           </section>
           <section className="setting-section">
             <h3>看图与高亮偏好</h3>
+            <label className="setting-toggle">
+              <div><strong>图纸护眼暗底模式</strong><span>将白底 PDF 图纸转为柔和深灰/黑底并保留红蓝等彩色区分；搜索框、红笔批注、截图与打印仍保持清晰原色</span></div>
+              <input type="checkbox" aria-label="图纸护眼暗底模式" checked={settings.darkPaper} onChange={event => updateSettings({ darkPaper: event.target.checked })} />
+            </label>
             <div className="setting-row setting-column">
               <label htmlFor="reading-mode">阅读模式</label>
               <select id="reading-mode" aria-label="阅读模式" value={settings.defaultReadingMode}
@@ -2223,7 +2481,10 @@ function App() {
               <div><kbd>{modKeyLabel} + F</kbd><span>聚焦关键词搜索框</span></div>
               <div><kbd>{modKeyLabel} + P</kbd><span>打印图纸或工具报告</span></div>
               <div><kbd>F3 / Shift+F3</kbd><span>下一处 / 上一处命中</span></div>
-              <div><kbd>R</kbd><span>旋转当前活动图纸 90°</span></div>
+              <div><kbd>R / H</kbd><span>旋转 90° / 水平镜像图纸</span></div>
+              <div><kbd>M</kbd><span>开启图面标尺测距 (mm/mil)</span></div>
+              <div><kbd>Alt + K</kbd><span>打开焊接/调试「打勾」栏</span></div>
+              <div><kbd>Alt + S / V</kbd><span>互换 A/B / 切换分屏方向</span></div>
               <div><kbd>{modKeyLabel} + 滚轮</kbd><span>以鼠标为中心缩放图纸</span></div>
             </div>
             <div className="update-row">

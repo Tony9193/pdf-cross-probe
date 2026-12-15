@@ -99,6 +99,29 @@ async function addTerm(target, text) {
   await target.getByRole('button', { name: '追加高亮', exact: true }).click()
 }
 
+async function clickViewMenu(target, itemName) {
+  await target.getByRole('button', { name: '视图与窗口', exact: true }).click()
+  await target.getByRole('menu', { name: '视图与窗口菜单' }).getByRole('menuitem', { name: itemName }).click()
+}
+
+async function openPaneSubmenu(paneLocator) {
+  const isOpen = await paneLocator.locator('details.drawing-actions').evaluate(el => el.hasAttribute('open'))
+  if (!isOpen) await paneLocator.getByTitle('批注与截图', { exact: true }).click()
+}
+
+async function togglePaneContinuous(paneLocator) {
+  await openPaneSubmenu(paneLocator)
+  await paneLocator.getByRole('button', { name: /连续阅读/ }).click()
+}
+
+async function setPaneTolerance(paneLocator, checked) {
+  await openPaneSubmenu(paneLocator)
+  const cb = paneLocator.getByLabel('强制容错', { exact: true })
+  if (checked) await cb.check()
+  else await cb.uncheck()
+  await paneLocator.locator('details.drawing-actions').evaluate(el => el.removeAttribute('open'))
+}
+
 function termResult(target, term = 'GND') {
   return target.locator('.term-result').filter({ has: target.locator('.term-name', { hasText: new RegExp(`^${term}$`) }) })
 }
@@ -262,6 +285,7 @@ test('review: shape annotations round trip and capture selected area at 2x witho
   assert.equal(png.height, 220)
   const expected = [2 * (onScreen.x - sheet.x - 18), 2 * (onScreen.y - sheet.y - 18)]
   assert.ok(png.firstRed && png.firstRed.every((value, index) => Math.abs(value - expected[index]) <= 3), JSON.stringify({ png, expected }))
+  await openPaneSubmenu(pane)
   const [download] = await Promise.all([page.waitForEvent('download'), pane.getByRole('button', { name: '导出批注 JSON' }).click()])
   const saved = await download.path()
   assert.ok(saved)
@@ -404,7 +428,7 @@ test('slow and failed page text do not block crisp graphics or shift search page
 
 test('linked search sends page deltas and resynchronizes after a dropped batch', { timeout: 60000 }, async () => {
   const popup = page.waitForEvent('popup')
-  await page.getByRole('button', { name: '双屏窗口', exact: true }).click()
+  await clickViewMenu(page, '双屏窗口')
   const secondary = await popup
   await secondary.locator('[data-slot="1"] .pane-status', { hasText: '文字索引完成' }).waitFor()
   await page.evaluate(() => {
@@ -538,7 +562,7 @@ test('split words have one full outline and partial keywords cannot share curren
   assert.ok(centered < 12, String(centered))
   await addTerm(page, 'VDD\nVDD_IO')
   assert.equal(await page.locator('[data-position="0:VDD"]').textContent(), '未定位')
-  await page.locator('[data-slot="0"] input[type=checkbox]').check()
+  await setPaneTolerance(page.locator('[data-slot="0"]'), true)
   await page.locator('.term-name').filter({ hasText: /^VDD_IO$/ }).click()
   assert.equal(await page.locator('[data-slot="0"] .current-hit[data-term="VDD_IO"]').count(), 1)
   assert.equal(await page.locator('[data-slot="0"] .current-hit[data-term="VDD"]').count(), 0)
@@ -549,9 +573,9 @@ test('split words have one full outline and partial keywords cannot share curren
 test('tolerance toggles reselect active results and preloaded words stay unlocated', { timeout: 60000 }, async () => {
   await addTerm(page, 'VDD')
   const slot = page.locator('[data-slot="0"]')
-  await slot.locator('input[type=checkbox]').check()
+  await setPaneTolerance(slot, true)
   await page.waitForFunction(() => document.querySelector('[data-position="0:VDD"]')?.textContent === '1 / 2')
-  await slot.locator('input[type=checkbox]').uncheck()
+  await setPaneTolerance(slot, false)
   await page.waitForFunction(() => document.querySelector('[data-position="0:VDD"]')?.textContent === '1 / 1')
   await page.getByTitle('清空关键词', { exact: true }).click()
   await page.goto(url)
@@ -564,14 +588,14 @@ test('tolerance toggles reselect active results and preloaded words stay unlocat
 
 test('initial popup positions and cleared navigation agree in both windows', { timeout: 60000 }, async () => {
   await addTerm(page, 'GND')
-  await page.locator('[data-slot="0"] input[type=checkbox]').check()
+  await setPaneTolerance(page.locator('[data-slot="0"]'), true)
   await page.waitForFunction(() => document.querySelector('[data-position="0:GND"]')?.textContent === '1 / 5' && document.querySelector('.term-result .document-result small')?.textContent === '容错')
   await page.getByTitle('GND · 文档 A · 下一处', { exact: true }).click()
   await page.getByTitle('GND · 文档 A · 下一处', { exact: true }).click()
   await page.getByTitle('GND · 文档 B · 下一处', { exact: true }).click()
   await page.getByTitle('GND · 文档 B · 下一处', { exact: true }).click()
   const popup = page.waitForEvent('popup')
-  await page.getByRole('button', { name: '双屏窗口', exact: true }).click()
+  await clickViewMenu(page, '双屏窗口')
   const secondary = await popup
   await secondary.waitForFunction(() => document.querySelector('[data-position="1:GND"]')?.textContent === '3 / 5')
   assert.equal(await secondary.locator('[data-position="0:GND"]').textContent(), '3 / 5')
@@ -672,7 +696,7 @@ test('divider resizes both layouts without losing documents, highlights or dual-
   assert.equal(await divider.getAttribute('aria-valuenow'), '50')
   await divider.click(); await page.keyboard.press('ArrowLeft')
   assert.equal(await divider.getAttribute('aria-valuenow'), '48')
-  await page.getByTitle('上下分屏', { exact: true }).click()
+  await clickViewMenu(page, /上下分屏/)
   assert.equal(await divider.getAttribute('aria-orientation'), 'horizontal')
   const upper = await page.locator('[data-slot="0"]').boundingBox()
   bounds = await divider.boundingBox()
@@ -681,7 +705,7 @@ test('divider resizes both layouts without losing documents, highlights or dual-
   assert.ok((await page.locator('[data-slot="0"]').boundingBox()).height > upper.height + 70)
   const saved = await divider.getAttribute('aria-valuenow')
   const popup = page.waitForEvent('popup')
-  await page.getByRole('button', { name: '双屏窗口', exact: true }).click()
+  await clickViewMenu(page, '双屏窗口')
   const secondary = await popup
   await secondary.locator('[data-slot="1"] .pane-status').filter({ hasText: /文字索引完成/ }).waitFor({ timeout: 30000 })
   assert.equal(await divider.count(), 0)
@@ -689,7 +713,7 @@ test('divider resizes both layouts without losing documents, highlights or dual-
   await page.getByRole('button', { name: '恢复双栏', exact: true }).click()
   await closed
   assert.equal(await divider.getAttribute('aria-valuenow'), saved)
-  await page.getByTitle('左右分屏', { exact: true }).click()
+  await clickViewMenu(page, /左右分屏/)
   assert.equal(await divider.getAttribute('aria-valuenow'), '48')
   await divider.focus(); await page.keyboard.press('Home')
   assert.equal(await divider.getAttribute('aria-valuenow'), '15')
@@ -757,7 +781,9 @@ test('divider resizes both layouts without losing documents, highlights or dual-
   await page.setViewportSize({ width: 390, height: 844 })
   await page.waitForFunction(() => document.querySelector('[role="separator"]')?.getAttribute('aria-orientation') === 'horizontal')
   assert.equal(await divider.getAttribute('aria-orientation'), 'horizontal')
+  await page.getByRole('button', { name: '视图与窗口', exact: true }).click()
   assert.equal(await page.getByTitle('左右分屏', { exact: true }).count(), 0)
+  await page.keyboard.press('Escape')
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 390)
   await page.screenshot({ path: 'artifacts/divider-mobile.png' })
 })
@@ -795,7 +821,7 @@ test('hidden CAD pad references are exact and visible identifiers remain unchang
   await upload(page, 1, normalBytes, 'normal-right.pdf')
   await addTerm(page, 'C104')
   const popup = page.waitForEvent('popup')
-  await page.getByRole('button', { name: '双屏窗口', exact: true }).click()
+  await clickViewMenu(page, '双屏窗口')
   const secondary = await popup
   await secondary.waitForFunction(() => document.querySelector('[data-position="0:C104"]')?.textContent === '1 / 1')
   assert.equal(await termResult(secondary, 'C104').locator('.document-result').nth(0).locator('small').count(), 0)
@@ -845,7 +871,7 @@ test('empty text items retain their textDivs index in the installed PDF.js', { t
 test('two windows share A statistics, B navigation, and dispose replaced workers', { timeout: 90000 }, async () => {
   await addTerm(page, 'GND')
   const popup = page.waitForEvent('popup')
-  await page.getByRole('button', { name: '双屏窗口', exact: true }).click()
+  await clickViewMenu(page, '双屏窗口')
   const secondary = await popup
   await secondary.locator('[data-slot="1"] .pane-status').filter({ hasText: /文字索引完成/ }).waitFor({ timeout: 30000 })
   assert.equal(await secondary.locator('.pdf-pane').count(), 1)
@@ -1011,14 +1037,14 @@ if (process.env.PDF_TEST_MOTION === '1') test('motion benchmark', { timeout: 240
     const active = Array.from({ length: panes }, (_, i) => page.locator(`[data-slot="${i}"]`))
     for (const [i, pane] of active.entries()) {
       await upload(page, i, data)
-      await pane.getByRole('button', { name: /连续阅读/ }).click()
+      await togglePaneContinuous(pane)
       await pane.getByRole('spinbutton', { name: /缩放百分比/ }).fill('100')
       await pane.locator('[data-flow-page="1"] [data-render-phase="ready"]').waitFor()
     }
     for (const mode of ['flow', 'pan']) {
       if (mode === 'pan') {
         for (const [i, pane] of active.entries()) {
-          await pane.getByRole('button', { name: /连续阅读/ }).click()
+          await togglePaneContinuous(pane)
           await upload(page, i, data, `pan-${i}.pdf`)
           await pane.getByRole('spinbutton', { name: /缩放百分比/ }).fill('1000')
           await pane.locator('.detail-canvas[data-scale="10"]').waitFor()
@@ -1147,7 +1173,7 @@ test('precision coverage retains sharp content during moderate pans before redra
   await addTerm(page, 'R3501')
   await page.getByRole('spinbutton', { name: '文档 A 缩放百分比', exact: true }).fill('1000')
   for (const mode of ['single', 'continuous']) {
-    if (mode === 'continuous') await page.getByRole('button', { name: '文档 A 连续阅读' }).click()
+    if (mode === 'continuous') await togglePaneContinuous(page.locator('[data-slot="0"]'))
     await page.locator('.term-name').filter({ hasText: /^R3501$/ }).click()
     await page.waitForFunction(() => {
       const pane = document.querySelector('[data-slot="0"]'), tile = pane.querySelector('.paper[data-page="1"] .detail-canvas')
@@ -1251,7 +1277,7 @@ test('password-protected PDFs support retry, cancellation, unlock, and dual-wind
   assert.equal(await page.locator('[data-position="1:R3501"]').textContent(), '1 / 1')
 
   const popup = page.waitForEvent('popup')
-  await page.getByRole('button', { name: '双屏窗口', exact: true }).click()
+  await clickViewMenu(page, '双屏窗口')
   const secondary = await popup
   await secondary.locator('[data-slot="1"] .pane-status').filter({ hasText: /文字索引完成/ }).waitFor({ timeout: 30000 })
   assert.equal(await secondary.locator('[data-position="1:R3501"]').textContent(), '1 / 1')
@@ -1268,7 +1294,7 @@ for (const [algorithm, version] of [['AES-128', '1.6'], ['AES-256', '1.7ext3']])
     await page.locator('[data-slot="1"] input[type=file]').setInputFiles({ name: `${algorithm}-B.pdf`, mimeType: 'application/pdf', buffer: encrypted })
     await page.getByLabel('文档 B 密码', { exact: true }).waitFor()
     const popup = page.waitForEvent('popup')
-    await page.getByRole('button', { name: '双屏窗口', exact: true }).click()
+    await clickViewMenu(page, '双屏窗口')
     const secondary = await popup
     await secondary.getByLabel('文档 B 密码', { exact: true }).fill('wrong')
     await secondary.getByRole('button', { name: '解锁打开', exact: true }).click()
@@ -1321,7 +1347,7 @@ test('wrong password does not leak to secondary window and slot A waiting status
   await page.locator('[data-slot="1"]').getByRole('button', { name: '解锁打开', exact: true }).click()
   await page.locator('[data-slot="1"]').getByRole('alert').filter({ hasText: '密码错误，请重新输入' }).waitFor()
   const popup = page.waitForEvent('popup')
-  await page.getByRole('button', { name: '双屏窗口', exact: true }).click()
+  await clickViewMenu(page, '双屏窗口')
   const secondary = await popup
   await secondary.getByLabel('文档 B 密码', { exact: true }).waitFor()
   assert.equal(await secondary.getByRole('alert').filter({ hasText: '密码错误，请重新输入' }).count(), 0)
@@ -1336,7 +1362,7 @@ test('three reading modes support wheel navigation and closing a document', { ti
   await scroll.evaluate(element => { element.scrollTop = element.scrollHeight })
   await scroll.dispatchEvent('wheel', { deltaY: 120 })
   assert.equal(await pane.getByRole('spinbutton', { name: '文档 A 页码', exact: true }).inputValue(), '1')
-  await pane.getByRole('button', { name: '文档 A 连续阅读' }).click()
+  await togglePaneContinuous(pane)
   await page.waitForFunction(() => document.querySelector('[data-slot="0"] .page-flow .textLayer span'))
   assert.equal(await pane.getAttribute('data-reading-mode'), 'continuous-scroll')
   const second = pane.locator('[data-flow-page="2"]')
@@ -1344,7 +1370,7 @@ test('three reading modes support wheel navigation and closing a document', { ti
   await page.waitForFunction(() => document.querySelector('[aria-label="文档 A 页码"]').value === '2')
   await second.locator('.textLayer span').filter({ hasText: /^GND$/ }).click()
   await page.waitForFunction(() => document.querySelector('[data-position="0:GND"]')?.textContent?.trim() === '5 / 5')
-  await pane.getByRole('button', { name: '文档 A 连续阅读' }).click()
+  await togglePaneContinuous(pane)
   await page.waitForFunction(() => document.querySelector('[data-slot="0"] .paper[data-page="2"] .textLayer span'))
   assert.equal(await pane.getAttribute('data-reading-mode'), 'off')
   await page.getByRole('button', { name: '偏好设置' }).click()
@@ -1370,7 +1396,7 @@ test('continuous flow virtualizes mixed pages while retaining a cross-page selec
   }
   await upload(page, 0, Buffer.from(await document.save()), 'mixed-pages.pdf')
   const pane = page.locator('[data-slot="0"]')
-  await pane.getByRole('button', { name: '文档 A 连续阅读' }).click()
+  await togglePaneContinuous(pane)
   await page.waitForFunction(() => document.querySelectorAll('[data-slot="0"] [data-flow-page="2"] .textLayer span').length > 0)
   const selected = await pane.evaluate(element => {
     const first = element.querySelector('[data-flow-page="1"] .textLayer span').firstChild
@@ -1409,7 +1435,7 @@ test('continuous wheel zoom keeps cursor PDF anchor across frames, rotations, mi
   })
   await upload(page, 0, Buffer.from(await document.save()), 'continuous-zoom.pdf')
   const pane = page.locator('[data-slot="0"]'), scroll = pane.locator('.pdf-scroll')
-  await pane.getByRole('button', { name: '文档 A 连续阅读' }).click()
+  await togglePaneContinuous(pane)
   await page.waitForFunction(() => document.querySelectorAll('[data-slot="0"] [data-flow-page="2"] .textLayer span').length > 0)
 
   async function assertAnchoredBurst({ pageNum, baseSize, rotation, steps, inGap = false, startScale = 150, offsetX = 135, offsetY = 165 }) {
@@ -1533,6 +1559,21 @@ test('temporary ink follows PDF coordinates, detaches with B and never repaints 
   const pane = page.locator('[data-slot="1"]')
   assert.equal(await pane.locator('.pane-toolbar').getByRole('button', { name: '临时画笔' }).count(), 0)
   await header.getByRole('button', { name: '临时画笔', exact: true }).click()
+  const headerLayout = await header.evaluate(el => {
+    const rect = el.getBoundingClientRect()
+    const actions = el.querySelector('.header-actions')
+    const settingsBtn = el.querySelector('button[aria-label="偏好设置"]')?.getBoundingClientRect()
+    return {
+      height: Math.round(rect.height),
+      overflow: el.scrollWidth - el.clientWidth,
+      actionsOverflow: actions ? actions.scrollWidth - actions.clientWidth : 0,
+      compact: el.classList.contains('is-compact'),
+      settingsOnSingleRow: Boolean(settingsBtn && settingsBtn.top >= rect.top && settingsBtn.bottom <= rect.bottom + 1),
+    }
+  })
+  assert.equal(headerLayout.height, 58)
+  assert.ok(headerLayout.overflow <= 1 && headerLayout.actionsOverflow <= 1, JSON.stringify(headerLayout))
+  assert.equal(headerLayout.settingsOnSingleRow, true)
   await header.getByLabel('画笔粗细').selectOption('1')
   const layer = pane.locator('.ink-layer')
   await layer.waitFor()
@@ -1587,7 +1628,7 @@ test('temporary ink follows PDF coordinates, detaches with B and never repaints 
   await pane.getByTitle('上一页').click()
   await stroke.waitFor()
   const popup = page.waitForEvent('popup')
-  await page.getByRole('button', { name: '双屏窗口', exact: true }).click()
+  await clickViewMenu(page, '双屏窗口')
   const secondary = await popup
   const b = secondary.locator('[data-slot="1"]')
   const secondaryHeader = secondary.locator('.app-header')
@@ -1660,16 +1701,17 @@ test('update modal renders formatted markdown notes with safe links and double-c
   assert.deepEqual(await testPage.evaluate(() => window.__openedTargets), ['1.1.6', 'latest', 'default'])
   await testPage.close()
 
-  // Rapid double-click on 双屏窗口 opens only one popup without false popup-blocked errors.
+  // Rapid double-invocation on 双屏窗口 opens only one popup without false popup-blocked errors.
   const popups = []
   page.on('popup', win => popups.push(win))
-  const detachBtn = page.getByRole('button', { name: '双屏窗口', exact: true })
-  await detachBtn.dblclick()
-  await page.waitForFunction(() => document.querySelector('button')?.textContent !== null && document.body.textContent.includes('恢复双栏'))
+  await page.getByRole('button', { name: '视图与窗口', exact: true }).click()
+  const detachBtn = page.getByRole('menu', { name: '视图与窗口菜单' }).getByRole('menuitem', { name: '双屏窗口' })
+  await detachBtn.evaluate(el => { el.click(); el.click() })
+  await page.waitForFunction(() => document.querySelector('button[aria-label="恢复双栏"]') !== null)
   assert.equal(popups.length, 1)
   assert.equal(await page.locator('.error').count(), 0)
   await page.getByRole('button', { name: '恢复双栏', exact: true }).click()
-  await page.waitForFunction(() => document.body.textContent.includes('双屏窗口'))
+  await page.waitForFunction(() => document.querySelector('button[aria-label="恢复双栏"]') === null)
   await popups[0].waitForEvent('close').catch(() => {})
 })
 
@@ -1688,7 +1730,7 @@ test('detaching B preserves its page, zoom and reading position', { timeout: 600
   await page.evaluate(() => new Promise(resolve => setTimeout(resolve, 250)))
   const before = await point(page)
   const popup = page.waitForEvent('popup')
-  await page.getByRole('button', { name: '双屏窗口', exact: true }).click()
+  await clickViewMenu(page, '双屏窗口')
   const secondary = await popup
   await secondary.waitForFunction(() => document.querySelector('[aria-label="文档 B 缩放百分比"]')?.value === '400')
   await secondary.waitForFunction(() => document.querySelector('[data-slot="1"] .paper')?.dataset.renderedPage === '2')
@@ -1702,6 +1744,11 @@ test('detaching B preserves its page, zoom and reading position', { timeout: 600
 test('settings dialog, theme switch, sidebar collapse, pane swap, 90deg rotation and shortcuts work smoothly', { timeout: 60000 }, async () => {
   assert.equal(await page.evaluate(() => document.documentElement.dataset.style), 'material_1')
   assert.equal(await page.locator('.app-header').evaluate(el => getComputedStyle(el).backgroundColor), 'rgb(63, 81, 181)')
+  const viewBtnColors = await page.getByRole('button', { name: '视图与窗口', exact: true }).evaluate(el => {
+    const s = getComputedStyle(el)
+    return { bg: s.backgroundColor, color: s.color }
+  })
+  assert.deepEqual(viewBtnColors, { bg: 'rgba(0, 0, 0, 0)', color: 'rgb(255, 255, 255)' })
   await page.locator('img.brand-badge').evaluate(img => img.decode())
   await addTerm(page, 'GND')
   await page.waitForFunction(() => document.querySelector('[data-position="0:GND"]')?.textContent === '1 / 5')
@@ -1718,11 +1765,14 @@ test('settings dialog, theme switch, sidebar collapse, pane swap, 90deg rotation
   const beforeSwapA = await page.locator('[data-slot="0"]').boundingBox()
   const beforeSwapB = await page.locator('[data-slot="1"]').boundingBox()
   assert.ok(beforeSwapA.x < beforeSwapB.x)
-  await page.getByTitle('互换 A/B 面板位置').click()
+  await clickViewMenu(page, /互换 A\/B/)
   const afterSwapA = await page.locator('[data-slot="0"]').boundingBox()
   const afterSwapB = await page.locator('[data-slot="1"]').boundingBox()
   assert.ok(afterSwapB.x < afterSwapA.x)
-  await page.getByTitle('互换 A/B 面板位置').click()
+  await page.keyboard.press('Alt+s')
+  const restoredA = await page.locator('[data-slot="0"]').boundingBox()
+  const restoredB = await page.locator('[data-slot="1"]').boundingBox()
+  assert.ok(restoredA.x < restoredB.x)
   const paperBefore = await page.locator('[data-slot="0"] .paper').boundingBox()
   await page.locator('[data-slot="0"]').getByTitle('顺时针旋转 90°').click()
   await page.waitForFunction(() => document.querySelector('[data-slot="0"]')?.getAttribute('data-rotation') === '90')
@@ -2339,4 +2389,92 @@ test('Ctrl+P opens print preview with A/B switching, ink/highlight overlays, ran
   } finally {
     await toolPage.close()
   }
+})
+
+test('horizontal mirror, dark paper mode, mm/mil ruler calibration and 打勾 checklist work seamlessly', { timeout: 60000 }, async () => {
+  const pcb = await PDFDocument.create()
+  const font = await pcb.embedFont(StandardFonts.Helvetica)
+  const sheet = pcb.addPage([600, 800])
+  sheet.drawText('R3501', { x: 80, y: 650, size: 16, font })
+  sheet.drawText('C908', { x: 420, y: 300, size: 16, font })
+  await upload(page, 1, Buffer.from(await pcb.save()), 'bottom-silk.pdf')
+
+  const paneB = page.locator('[data-slot="1"]')
+  const paperB = paneB.locator('.paper')
+  const beforeSpanBox = await paneB.locator('.textLayer span').filter({ hasText: /^R3501$/ }).boundingBox()
+  const paperBox = await paperB.boundingBox()
+  assert.ok(beforeSpanBox.x - paperBox.x < paperBox.width / 2, 'Unmirrored R3501 starts on left half')
+
+  // 1. Horizontal Mirror via toolbar button & H shortcut keeps click-to-probe and highlight aligned on mirrored silkscreen.
+  await paneB.getByRole('button', { name: '文档 B 水平镜像', exact: true }).click()
+  assert.equal(await paneB.getAttribute('data-mirror'), 'on')
+  const mirroredSpanBox = await paneB.locator('.textLayer span').filter({ hasText: /^R3501$/ }).boundingBox()
+  assert.ok(mirroredSpanBox.x - paperBox.x > paperBox.width / 2, 'Mirrored R3501 flips to right half')
+
+  await paneB.locator('.textLayer span').filter({ hasText: /^R3501$/ }).click()
+  await page.waitForFunction(() => document.querySelector('[data-position="0:R3501"]')?.textContent === '1 / 1')
+  const hitBox = await paneB.locator('.hit-rectangle[data-term="R3501"]').boundingBox()
+  assert.ok(
+    Math.abs(hitBox.x - mirroredSpanBox.x) <= 4 && Math.abs(hitBox.width - mirroredSpanBox.width) <= 6,
+    `Highlight must align with mirrored span: hit=${JSON.stringify(hitBox)}, span=${JSON.stringify(mirroredSpanBox)}`,
+  )
+
+  // Press H on active pane B to unmirror, then H again to re-mirror.
+  await page.keyboard.press('h')
+  assert.equal(await paneB.getAttribute('data-mirror'), 'off')
+  await page.keyboard.press('h')
+  assert.equal(await paneB.getAttribute('data-mirror'), 'on')
+
+  // 2. Dark Paper Mode in Settings inverts only PDF raster layers without inverting highlights.
+  await page.getByRole('button', { name: '偏好设置', exact: true }).click()
+  const settingsDialog = page.getByRole('dialog', { name: '偏好设置' })
+  await settingsDialog.getByLabel('图纸护眼暗底模式').check()
+  assert.equal(await page.evaluate(() => document.documentElement.dataset.darkPaper), 'true')
+  const filterInfo = await paneB.evaluate(el => ({
+    contentFilter: getComputedStyle(el.querySelector('.paper .page-content')).filter,
+    highlightFilter: getComputedStyle(el.querySelector('.paper .highlight-layer')).filter,
+  }))
+  assert.ok(filterInfo.contentFilter.includes('invert'), filterInfo.contentFilter)
+  assert.equal(filterInfo.highlightFilter, 'none')
+  await settingsDialog.getByRole('button', { name: '关闭设置' }).click()
+
+  // 3. Ruler Measurement (M shortcut & mm/mil switch & scale calibration).
+  await page.keyboard.press('m')
+  assert.equal(await paneB.getAttribute('data-ruler-mode'), 'on')
+  const hud = paneB.getByRole('region', { name: '文档 B 标尺测距' })
+  await hud.waitFor()
+  const scrollBox = await paneB.locator('.pdf-scroll').boundingBox()
+  // Drag exactly 72 CSS px horizontally at 100% scale (= 72 pt = 25.40 mm = 1000.0 mil).
+  const startX = scrollBox.x + 80, startY = scrollBox.y + 180
+  await page.mouse.move(startX, startY)
+  await page.mouse.down()
+  await page.mouse.move(startX + 72, startY, { steps: 6 })
+  await page.mouse.up()
+  assert.ok((await hud.textContent()).includes('25.40 mm'), await hud.textContent())
+  await hud.getByRole('button', { name: 'mil', exact: true }).click()
+  assert.ok((await hud.textContent()).includes('1000.0 mil'), await hud.textContent())
+  await hud.getByRole('button', { name: 'mm', exact: true }).click()
+  await hud.getByRole('button', { name: /校准/ }).click()
+  await hud.getByLabel('校准实际长度').fill('50.8')
+  await hud.getByRole('button', { name: '确定', exact: true }).click()
+  assert.ok((await hud.textContent()).includes('50.80 mm'), await hud.textContent())
+  await hud.getByRole('button', { name: '恢复 1:1', exact: true }).click()
+  assert.ok((await hud.textContent()).includes('25.40 mm'))
+  await page.keyboard.press('Escape')
+  assert.equal(await paneB.getAttribute('data-ruler-mode'), 'off')
+
+  // 4. Sidebar 打勾 Checklist (Alt+K shortcut, batch paste, click-to-probe, progress filter).
+  await page.keyboard.press('Alt+k')
+  const input = page.getByLabel('打勾位号输入')
+  await input.waitFor()
+  await input.fill('C908, R3501, U99')
+  await page.getByRole('button', { name: '加入打勾' }).click()
+  assert.equal(await page.getByTestId('checklist-progress').textContent(), '0 / 3')
+  await page.locator('[data-checklist-item="C908"] .checklist-label-btn').click()
+  await page.waitForFunction(() => document.querySelector('[data-slot="1"] .current-hit[data-term="C908"]') !== null)
+  await page.getByLabel('打勾 C908').check()
+  assert.equal(await page.getByTestId('checklist-progress').textContent(), '1 / 3')
+  await page.getByRole('tab', { name: /^未勾/ }).click()
+  assert.equal(await page.locator('[data-checklist-item="C908"]').count(), 0)
+  assert.equal(await page.locator('[data-checklist-item="R3501"]').count(), 1)
 })

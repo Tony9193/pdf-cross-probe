@@ -6,8 +6,8 @@ import type { InkAction, InkTool, Point, Stroke } from './ink'
 const eraserRadiusCssPx = 12
 const minSampleStepCssPx = 1.5
 
-export default function InkLayer({ page, rotation, tool, strokes, edit }: {
-  page: PDFPageProxy; rotation: number; tool: InkTool; strokes: Stroke[]; edit: (action: InkAction) => void
+export default function InkLayer({ page, rotation, mirror = false, tool, strokes, edit }: {
+  page: PDFPageProxy; rotation: number; mirror?: boolean; tool: InkTool; strokes: Stroke[]; edit: (action: InkAction) => void
 }) {
   const vp = page.getViewport({ scale: 1, rotation: (page.rotate + rotation) % 360 })
   const path = useRef<SVGPathElement>(null)
@@ -21,12 +21,13 @@ export default function InkLayer({ page, rotation, tool, strokes, edit }: {
     path.current?.removeAttribute('d')
   }
 
-  useEffect(() => reset, [tool.mode, tool.shape, page.pageNumber, rotation])
+  useEffect(() => reset, [tool.mode, tool.shape, page.pageNumber, rotation, mirror])
 
   function toPdfPoint(rect: DOMRect, x: number, y: number): { point: Point; radiusPdf: number } {
     const scaleX = rect.width > 0 ? rect.width / vp.width : 1
     const scaleY = rect.height > 0 ? rect.height / vp.height : 1
-    const [px, py] = vp.convertToPdfPoint((x - rect.left) / scaleX, (y - rect.top) / scaleY)
+    const localX = mirror ? (rect.right - x) / scaleX : (x - rect.left) / scaleX
+    const [px, py] = vp.convertToPdfPoint(localX, (y - rect.top) / scaleY)
     return {
       point: formatPoint(px, py),
       radiusPdf: eraserRadiusCssPx / Math.max(0.05, Math.min(scaleX, scaleY)),
@@ -116,12 +117,28 @@ export default function InkLayer({ page, rotation, tool, strokes, edit }: {
       reset()
     }} onPointerCancel={reset} onLostPointerCapture={reset}>
     <g transform={`matrix(${vp.transform.join(' ')})`} fill="none" strokeLinecap="round" strokeLinejoin="round">
-      {strokes.filter(s => s.page === page.pageNumber).map(s => s.shape === 'note' && s.text ?
-        <g key={s.id} data-stroke={s.id} transform={`translate(${s.points[0].join(' ')}) scale(1 -1)`}>
-          <rect width={noteWidth(s.text)} height={noteHeight} rx="2" fill="#fff6c2" stroke={s.color} />
-          <text x="5" y="14" fill="#20170c" fontSize={noteFontSize} fontFamily="sans-serif">{s.text}</text>
-        </g> : <path key={s.id} data-stroke={s.id} d={s.path} stroke={s.color} strokeWidth={inkWidth(s)} opacity={s.shape === 'highlight' ? 0.3 : 1} />)}
+      {strokes.filter(s => s.page === page.pageNumber).map(s => {
+        if (s.shape === 'note' && s.text) {
+          if (mirror) return null
+          return (
+            <g key={s.id} data-stroke={s.id} transform={`translate(${s.points[0].join(' ')}) scale(1 -1)`}>
+              <rect width={noteWidth(s.text)} height={noteHeight} rx="2" fill="#fff6c2" stroke={s.color} />
+              <text x="5" y="14" fill="#20170c" fontSize={noteFontSize} fontFamily="sans-serif">{s.text}</text>
+            </g>
+          )
+        }
+        return <path key={s.id} data-stroke={s.id} d={s.path} stroke={s.color} strokeWidth={inkWidth(s)} opacity={s.shape === 'highlight' ? 0.3 : 1} />
+      })}
       <path ref={path} stroke={tool.color} strokeWidth={inkWidth(tool)} opacity={tool.shape === 'highlight' ? 0.3 : 1} pointerEvents="none" />
     </g>
+    {mirror && strokes.filter(s => s.page === page.pageNumber && s.shape === 'note' && s.text).map(s => {
+      const [vx, vy] = vp.convertToViewportPoint(s.points[0][0], s.points[0][1]) as [number, number]
+      return (
+        <g key={s.id} data-stroke={s.id} transform={`translate(${vx} ${vy}) scale(-1 1)`} fill="none">
+          <rect width={noteWidth(s.text!)} height={noteHeight} rx="2" fill="#fff6c2" stroke={s.color} />
+          <text x="5" y="14" fill="#20170c" fontSize={noteFontSize} fontFamily="sans-serif">{s.text}</text>
+        </g>
+      )
+    })}
   </svg>
 }

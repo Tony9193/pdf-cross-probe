@@ -15,6 +15,11 @@ import { removeUpdateFixture } from './windows-update-fixture.mjs'
 
 const modKey = process.platform === 'darwin' ? 'Meta' : 'Control'
 
+async function clickViewMenu(target, itemName) {
+  await target.getByRole('button', { name: '视图与窗口', exact: true }).click()
+  await target.getByRole('menu', { name: '视图与窗口菜单' }).getByRole('menuitem', { name: itemName }).click()
+}
+
 function resolveDefaultPackagedExecutable(outputDir) {
   const archSuffix = process.arch === 'x64' ? '' : `-${process.arch}`
   if (process.platform === 'win32') return path.resolve(outputDir, `win${archSuffix}-unpacked/PDF Cross Probe.exe`)
@@ -77,6 +82,13 @@ test('review: desktop projects switch and reopen references, annotations and BOM
     await window.mouse.move(point.x + 15, point.y + 23, { steps: 5 }); await window.mouse.up()
     await slot(0).locator('.ink-layer [data-stroke]').waitFor({ timeout: 8000 })
     await window.getByRole('button', { name: '退出画笔' }).click()
+    await slot(1).getByRole('button', { name: '文档 B 水平镜像', exact: true }).click()
+    assert.equal(await slot(1).getAttribute('data-mirror'), 'on')
+    await window.keyboard.press('Alt+k')
+    await window.getByLabel('打勾位号输入').fill('C1, C2')
+    await window.getByRole('button', { name: '加入打勾' }).click()
+    await window.getByLabel('打勾 C1').check()
+    assert.equal(await window.getByTestId('checklist-progress').textContent(), '1 / 2')
     await openProjects()
     await app.evaluate((_electron, file) => { globalThis.syntheticProjectSelection = file }, bom)
     await window.getByRole('button', { name: '关联 BOM', exact: true }).click()
@@ -94,10 +106,15 @@ test('review: desktop projects switch and reopen references, annotations and BOM
     await window.getByRole('button', { name: '关闭工程面板' }).click()
     await slot(0).getByTitle('上一页').click()
     await slot(0).locator('.paper[data-page="1"] .textLayer span').filter({ hasText: 'C1' }).waitFor()
+    await slot(1).getByRole('button', { name: '文档 B 水平镜像', exact: true }).click()
+    assert.equal(await slot(1).getAttribute('data-mirror'), 'off')
+    await window.getByRole('button', { name: '清空打勾列表' }).click()
     await openProjects()
     await window.getByRole('button', { name: 'Review One', exact: true }).click()
     await ready(0); await ready(1)
     await slot(0).locator('.paper[data-page="2"] .ink-layer [data-stroke]').waitFor()
+    assert.equal(await slot(1).getAttribute('data-mirror'), 'on')
+    assert.equal(await window.getByTestId('checklist-progress').textContent(), '1 / 2')
     await app.close(); app = undefined
     renameSync(original, moved)
     window = await start()
@@ -114,6 +131,9 @@ test('review: desktop projects switch and reopen references, annotations and BOM
     await ready(0); await ready(1)
     await slot(0).locator('.paper[data-page="2"] .ink-layer [data-stroke]').waitFor()
     assert.equal(await slot(0).getAttribute('data-rotation'), '180')
+    assert.equal(await slot(1).getAttribute('data-mirror'), 'on')
+    await window.keyboard.press('Alt+k')
+    assert.equal(await window.getByTestId('checklist-progress').textContent(), '1 / 2')
     await openProjects()
     const bomWindow = app.waitForEvent('window')
     await window.getByRole('button', { name: '在 BOM 体检中打开' }).click()
@@ -129,7 +149,7 @@ test('review: desktop projects switch and reopen references, annotations and BOM
     await resistor.close()
 
     const otherWindow = app.waitForEvent('window')
-    await window.getByRole('button', { name: '新建窗口', exact: true }).click()
+    await clickViewMenu(window, /新建窗口/)
     const other = await otherWindow
     await other.getByRole('button', { name: '本机工程' }).click()
     other.once('dialog', dialog => dialog.accept())
@@ -606,7 +626,7 @@ test('desktop loads PDFs offline and links native windows from a portable path',
     await main.locator('[data-slot="0"] .current-hit').first().waitFor()
     assert.equal(await main.locator('[data-position="1:GND"]').textContent(), '1 / 2')
     const secondWindow = app.waitForEvent('window')
-    await main.getByRole('button', { name: '双屏窗口', exact: true }).click()
+    await clickViewMenu(main, '双屏窗口')
     const secondary = await secondWindow
     secondary.on('pageerror', error => errors.push(error.message))
     await secondary.locator('[data-slot="1"] .pane-status').filter({ hasText: /文字索引完成/ }).waitFor({ timeout: 30000 })
@@ -721,7 +741,7 @@ test('desktop loads PDFs offline and links native windows from a portable path',
     await main.locator('[data-slot="1"]').getByRole('button', { name: '解锁打开', exact: true }).click()
     await main.locator('[data-slot="1"] .pane-status').filter({ hasText: /文字索引完成/ }).waitFor({ timeout: 30000 })
     const encryptedWindow = app.waitForEvent('window')
-    await main.getByRole('button', { name: '双屏窗口', exact: true }).click()
+    await clickViewMenu(main, '双屏窗口')
     const unlockedSecondary = await encryptedWindow
     unlockedSecondary.on('pageerror', error => errors.push(error.message))
     await unlockedSecondary.locator('[data-slot="1"] .pane-status').filter({ hasText: /文字索引完成/ }).waitFor({ timeout: 30000 })
@@ -842,7 +862,7 @@ test('relaunch creates independent blank windows and external PDF launches route
 
     // Detach B in Workspace 1 and focus the detached B child window.
     const childEvent = app.waitForEvent('window')
-    await workspace1.getByRole('button', { name: '双屏窗口', exact: true }).click()
+    await clickViewMenu(workspace1, '双屏窗口')
     const child1B = await childEvent
     await child1B.getByRole('heading', { name: 'PDF 联动查看器', exact: true }).waitFor()
     await child1B.locator('[data-slot="1"] .pane-status').filter({ hasText: /文字索引完成/ }).waitFor({ timeout: 30000 })
@@ -1083,7 +1103,7 @@ test('external open commits once across slow read races, host close, and cancell
 
     // 2. Host window closes while readFile is in flight -> migrates to ws1, stale read cannot commit or clear queue.
     const ws2Promise = app.waitForEvent('window')
-    await ws1.getByRole('button', { name: '新建窗口', exact: true }).click()
+    await clickViewMenu(ws1, /新建窗口/)
     const ws2 = await ws2Promise
     await ws2.getByRole('heading', { name: 'PDF 联动查看器', exact: true }).waitFor()
     await ws2.bringToFront()

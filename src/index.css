@@ -120,7 +120,7 @@
     border-color: transparent;
     border-radius: 3px;
   }
-  & :is(.header-actions > .command, .sidebar-toggle, .header-actions > .segmented button, .tool-window-actions .tool-btn[aria-haspopup], .tool-window-actions > .tool-btn) {
+  & :is(.header-actions > .command, .header-actions > .toolbox-menu-anchor > .command, .sidebar-toggle, .header-actions > .segmented button, .tool-window-actions .tool-btn[aria-haspopup], .tool-window-actions > .tool-btn) {
     background: transparent;
     border-color: transparent;
     border-radius: 2px;
@@ -129,7 +129,7 @@
     &:hover:not(:disabled), &[aria-expanded="true"] { color: white; background: rgb(255 255 255 / 16%); }
     &[aria-pressed="true"]:not(.sidebar-toggle) { color: white; background: rgb(255 255 255 / 19%); box-shadow: inset 0 -2px var(--md-secondary); }
   }
-  & .header-actions > .command:disabled { opacity: .58; }
+  & :is(.header-actions > .command, .header-actions > .toolbox-menu-anchor > .command):disabled { opacity: .58; }
   & .header-actions .ink-toolbar { color: var(--text); background: var(--surface); border-radius: 3px; }
   & .icon-button.toolbox-trigger {
     color: #342006;
@@ -139,7 +139,7 @@
     box-shadow: var(--shadow-md);
     &:hover:not(:disabled), &[aria-pressed="true"] { background: #ffcc80; color: #342006; }
   }
-  & :is(.toolbox-popover, .settings-modal, .annot-card, .pane-more-panel, .tool-panel, .term-result) {
+  & :is(.toolbox-popover, .header-submenu, .pane-submenu, .settings-modal, .annot-card, .pane-more-panel, .tool-panel, .term-result) {
     border-radius: 3px;
     border-color: transparent;
   }

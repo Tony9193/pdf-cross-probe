@@ -739,7 +739,12 @@ handleProject('open', async (owner, context, id, relink) => {
     }
     if (issues.length) return { issues }
     context.activeProject = id
-    return { project: { id, name: saved.name, revision: saved.revision }, slots, bom }
+    return {
+      project: { id, name: saved.name, revision: saved.revision },
+      slots,
+      bom,
+      checklist: Array.isArray(saved.checklist) ? saved.checklist : [],
+    }
   } finally { context.openingProject = null }
 })
 

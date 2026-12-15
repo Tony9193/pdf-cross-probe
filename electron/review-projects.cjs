@@ -87,12 +87,19 @@ function createProjectStore(directory) {
       projects.splice(index, 1)
       await commit(projects)
     }),
-    save: ({ id, revision, name, slots, bom }) => transact(async () => {
+    save: ({ id, revision, name, slots, bom, checklist }) => transact(async () => {
       const projects = await read()
       const index = id ? projects.findIndex(item => item.id === id) : -1
       if (id && (index < 0 || projects[index].revision !== revision)) throw new Error('工程已在其他窗口修改，请重新打开')
       if (!id && projects.length >= 100) throw new Error('已达到 100 个工程的上限')
-      const value = { id: id || randomUUID(), revision: revision + 1, name, slots, bom }
+      const value = {
+        id: id || randomUUID(),
+        revision: revision + 1,
+        name,
+        slots,
+        bom,
+        ...(Array.isArray(checklist) && checklist.length ? { checklist } : {}),
+      }
       if (Buffer.byteLength(JSON.stringify(value)) > metadataLimit) throw new Error('工程批注超出存储上限')
       if (index < 0) projects.push(value)
       else projects[index] = value
@@ -120,7 +127,8 @@ function validateProjectPayload(raw, references) {
     const v = slot.view
     if (v !== null && (!v || !Number.isSafeInteger(v.page) || v.page < 1 ||
       ![v.scale, v.x, v.y, v.unscaledY ?? 0].every(Number.isFinite) || v.scale < 0.1 || v.scale > 32 ||
-      ![0, 90, 180, 270].includes(v.rotation) || !['off', 'continuous-scroll', 'wheel-page'].includes(v.mode))) {
+      ![0, 90, 180, 270].includes(v.rotation) || !['off', 'continuous-scroll', 'wheel-page'].includes(v.mode) ||
+      (v.mirror !== undefined && typeof v.mirror !== 'boolean'))) {
       throw new Error('工程查看位置无效')
     }
     const strokes = slot.strokes.map(stroke => {
@@ -135,12 +143,33 @@ function validateProjectPayload(raw, references) {
     })
     return { path: ref.path, sha256: ref.sha256, strokes, view: v ? {
       page: v.page, scale: v.scale, rotation: v.rotation, mode: v.mode, x: v.x, y: v.y, unscaledY: v.unscaledY,
+      ...(v.mirror ? { mirror: true } : {}),
     } : null }
   })
   const bomRef = raw.bom === null ? null : verifiedRef(raw.bom, 'bom')
+  let checklist = []
+  if (raw.checklist !== undefined) {
+    if (!Array.isArray(raw.checklist) || raw.checklist.length > 2000) throw new Error('工程打勾清单数量或格式无效')
+    const seenIds = new Set()
+    checklist = raw.checklist.map(item => {
+      if (!item || typeof item !== 'object' || typeof item.id !== 'string' || !/^[a-zA-Z0-9_-]{1,80}$/.test(item.id) || seenIds.has(item.id) ||
+        typeof item.label !== 'string' || !item.label.trim() || item.label.trim().length > 80 || /[\r\n]/.test(item.label) ||
+        typeof item.checked !== 'boolean') {
+        throw new Error('工程打勾清单内容无效')
+      }
+      seenIds.add(item.id)
+      return { id: item.id, label: item.label.trim(), checked: item.checked }
+    })
+  }
   if (slots.every(slot => slot === null)) throw new Error('至少打开一份 PDF 后才能保存工程')
-  return { id: raw.id, revision: raw.revision, name: raw.name.trim(), slots,
-    bom: bomRef ? { path: bomRef.path, sha256: bomRef.sha256 } : null }
+  return {
+    id: raw.id,
+    revision: raw.revision,
+    name: raw.name.trim(),
+    slots,
+    bom: bomRef ? { path: bomRef.path, sha256: bomRef.sha256 } : null,
+    checklist,
+  }
 }
 
 module.exports = { createProjectStore, validateProjectPayload, readReference, checkPath }

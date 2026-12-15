@@ -4,7 +4,7 @@ import type { DocumentSession } from './pdf'
 import type { Match } from './search'
 import { pixelSize, rasterCanvas, renderRasterLayer } from './reviewRaster'
 
-export type ReviewTab = 'search' | 'outline' | 'thumbnails' | 'nets'
+export type ReviewTab = 'search' | 'outline' | 'thumbnails' | 'nets' | 'checklist'
 type Target = { page: number; point?: [number, number] }
 type Outline = { title: string; target: Target | null; children: Outline[] }
 type Catalog = { labels: string[]; outline: Outline[]; titles: Map<number, string>; unavailable: boolean }
@@ -95,7 +95,7 @@ function OutlineTree({ items, onJump }: { items: Outline[]; onJump: (target: Tar
 }
 
 export default function ReviewSidebar({ tab, slot, session, net, page, onNet, onJump, onHit }: {
-  tab: Exclude<ReviewTab, 'search'>; slot: number; session: DocumentSession | null; net: string; page?: number
+  tab: Exclude<ReviewTab, 'search' | 'checklist'>; slot: number; session: DocumentSession | null; net: string; page?: number
   onNet: (value: string) => void; onJump: (target: Target) => void; onHit: (term: string, hits: Match[]) => void
 }) {
   const [catalog, setCatalog] = useState<Catalog | null>(null)
